@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Habitnode Engine Realtime Dash</title>
+    <link rel="stylesheet" href="styles.css">
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&display=swap" rel="stylesheet">
+</head>
+
+<body>
+    <!-- Login Modal Grid Overlay -->
+    <div id="login-modal" class="modal-overlay active">
+        <div class="modal-content glass-panel login-panel">
+            <div class="logo modal-logo">
+                <div class="logo-dot"></div>
+                <h2>Habitnode</h2>
+            </div>
+            <p class="modal-subtitle">Enter your profile name to sync</p>
+            <input type="text" id="username-input" placeholder="e.g. Lahiru, Guest" autocomplete="off" />
+            <button id="login-btn" class="primary-btn">Initialize Matrix <span class="arrow">→</span></button>
+        </div>
+    </div>
+
+    <!-- Settings Modal Grid Overlay -->
+    <div id="settings-modal" class="modal-overlay">
+        <div class="modal-content glass-panel settings-panel">
+            <div class="settings-header">
+                <h2>Matrix Settings</h2>
+                <button id="close-settings-btn" class="icon-btn">&times;</button>
+            </div>
+            <div class="settings-body">
+                <div class="settings-section">
+                    <div class="section-title">
+                        <h3>Habit Colors & Progress</h3>
+                        <button id="add-habit-btn" class="text-btn">+ Add</button>
+                    </div>
+                    <div id="habits-editor-list" class="editor-list">
+                        <!-- JS generated habits form fields -->
+                    </div>
+                </div>
+
+                <div class="settings-section">
+                    <div class="section-title">
+                        <h3>Timeblocks</h3>
+                        <button id="add-schedule-btn" class="text-btn">+ Add</button>
+                    </div>
+                    <div id="schedule-editor-list" class="editor-list">
+                        <!-- JS generated schedule form fields -->
+                    </div>
+                </div>
+            </div>
+            <div class="settings-footer">
+                <button id="save-settings-btn" class="primary-btn">Sync to Hardware <span
+                        class="arrow">⚡</span></button>
+            </div>
+        </div>
+    </div>
+
+    <div class="dashboard">
+        <header>
+            <div class="logo">
+                <div class="logo-dot"></div>
+                <h1>Habitnode</h1>
+            </div>
+
+            <div class="header-controls">
+                <div class="user-greeting" id="user-greeting" style="display:none;">
+                    <span id="current-username">User</span>
+                </div>
+                <button id="open-settings-btn" class="icon-btn header-btn" title="Settings"
+                    style="display:none;">⚙️</button>
+                <button id="logout-btn" class="icon-btn header-btn" title="Logout" style="display:none;">🔌</button>
+                <div class="time-display" id="time-display">00:00:00</div>
+            </div>
+        </header>
+
+        <main>
+            <section class="active-habit glass-panel">
+                <div class="status-badge">
+                    <span class="live-indicator"></span> LIVE MATRIX SYNC
+                </div>
+                <h2 id="active-name">Deep Work</h2>
+                <div class="progress-ring-container">
+                    <svg class="progress-ring" width="300" height="300">
+                        <!-- Background Circle -->
+                        <circle class="progress-ring__circle default" stroke="rgba(255,255,255,0.05)" stroke-width="12"
+                            fill="transparent" r="140" cx="150" cy="150" />
+                        <!-- Progress Circle -->
+                        <circle class="progress-ring__circle active breathe" id="progress-circle" stroke="#0096FF"
+                            stroke-width="12" fill="transparent" r="140" cx="150" cy="150" stroke-dasharray="879.6"
+                            stroke-dashoffset="175.9" stroke-linecap="round" />
+                    </svg>
+                    <div class="progress-text">
+                        <span id="progress-value">80</span><span class="percent">%</span>
+                    </div>
+                </div>
+            </section>
+
+            <div class="side-panel">
+                <section class="matrix-view glass-panel">
+                    <h3>ESP32-C3 Hardware Matrix</h3>
+                    <div class="matrix-grid" id="matrix-grid">
+                        <!-- JS generated 16 LEDs -->
+                    </div>
+                    <div class="matrix-footer">
+                        <p class="matrix-caption">GPIO 2 Data Line</p>
+                        <p class="matrix-caption">Gamma Corrected</p>
+                    </div>
+                </section>
+
+                <section class="schedule-view glass-panel">
+                    <h3>Timeblocks</h3>
+                    <ul class="schedule-list" id="schedule-list">
+                        <!-- JS generated items -->
+                    </ul>
+                </section>
+            </div>
+        </main>
+    </div>
+    <script src="app.js"></script>
+</body>
+
+</html>
