@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HabitNode, a glowing habit tracker for your desk</title>
+<meta name="claude:search" content="Product landing page for HabitNode, a small desk cube with 16 LEDs that glows in the color of the habit you planned for now. Visitors press the cube's side buttons, scrub through a sample day, switch LED display modes, try a sample goal coach and find the waitlist form. Light grey panels, a giant wordmark behind the device, and bright habit colors.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="HabitNode sits on your desk and glows in the color of the habit you planned for right now. Plan your day in the web dashboard, glance at the cube, press a button when you finish.">
+<meta property="og:title" content="HabitNode">
+<meta property="og:description" content="A glowing habit tracker for your desk.">
+<meta property="og:image" content="assets/habitnode-size.jpg">
+<meta name="theme-color" content="#f5f5f5">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@1&family=Outfit:wght@200..700&display=swap">
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<div class="panel hero" id="top">
+  <header class="nav">
+    <a class="brand" href="#top" aria-label="HabitNode home"><img src="assets/logo.svg" alt="" width="28" height="28"><span>Habit<b>Node</b></span></a>
+    <nav aria-label="Main">
+      <a href="#day">How it works</a>
+      <a href="#parts">What you get</a>
+      <a href="#size">Size</a>
+      <a class="pill dark" href="#waitlist">Join the waitlist</a>
+    </nav>
+  </header>
+
+  <div class="stage">
+    <h1 class="wordmark" aria-label="HabitNode"><span aria-hidden="true">Habit<b>Node</b></span></h1>
+    <p class="now" aria-live="polite"><span id="hero-now">Track, build, grow</span></p>
+    <div class="node" id="hero-node"></div>
+  </div>
+
+  <div class="pitch">
+    <p>A small light for your desk that glows with the habit you planned for right now.</p>
+    <a class="pill blue" href="#waitlist">Join the waitlist</a>
+  </div>
+</div>
+
+<main id="main">
+  <section class="split">
+    <div class="photo"><img src="assets/habitnode-desk.jpg" width="941" height="830" alt="HabitNode on a dark desk, its sixteen square lights glowing in different colors through a glass top, with three buttons on the front edge"></div>
+    <div class="panel say">
+      <p class="tag">Meet HabitNode</p>
+      <h2>It sits on your desk and stays lit. Glance over, see the color, and you know which habit this hour belongs to.</h2>
+    </div>
+  </section>
+
+  <section class="panel fade">
+    <h2>Habits fade when they are out of sight</h2>
+    <dl>
+      <div><dt>Apps stay in your pocket</dt><dd>You have to remember to open them.</dd></div>
+      <div><dt>Plans stay in a calendar</dt><dd>You check it once, then the day takes over.</dd></div>
+      <div><dt>Progress feels invisible</dt><dd>Small wins are hard to feel as they happen.</dd></div>
+    </dl>
+  </section>
+
+  <section class="panel day" id="day">
+    <div class="day-top">
+      <div class="day-copy">
+        <h2>One glance shows the block you are in</h2>
+        <p class="readout" aria-live="polite"><span id="day-time">8:00</span><strong id="day-habit">Clean room</strong><span id="day-state">8:00 to 8:30</span></p>
+      </div>
+      <div class="node" id="day-node"></div>
+    </div>
+    <div class="track">
+      <div class="blocks" id="day-blocks" aria-hidden="true"></div>
+      <input type="range" id="day-range" min="450" max="655" step="5" value="480" aria-label="Time of day">
+      <div class="ticks" id="day-ticks" aria-hidden="true"></div>
+    </div>
+    <ol class="steps">
+      <li><h3>Plan your day</h3><p>Drag time blocks onto the calendar and give each one a habit color.</p></li>
+      <li><h3>Watch it glow</h3><p>At 8:00 the cube turns green for Clean room, then moves on at 8:30.</p></li>
+      <li><h3>Press to finish</h3><p>Tap a side button to mark the block done and keep the day moving.</p></li>
+    </ol>
+  </section>
+
+  <section class="parts" id="parts">
+    <div class="panel parts-head"><h2>Three parts, one routine</h2></div>
+
+    <div class="panel dash">
+      <div class="part-copy">
+        <h3>Web dashboard</h3>
+        <p>Calendar time blocking, a color for every habit, and a live preview of the device.</p>
+      </div>
+      <div class="cal" id="cal" role="img" aria-label="Sample week in the HabitNode calendar with colored habit blocks from Monday to Friday"></div>
+      <div class="key" id="key" aria-hidden="true"></div>
+    </div>
+
+    <div class="panel coach">
+      <div class="part-copy">
+        <h3>AI goal coach</h3>
+        <p>Share a goal and your routine. It suggests habits and places them on your calendar.</p>
+      </div>
+      <div class="chat">
+        <p class="me">I want to run 5 km by spring. I work from 9.</p>
+        <p class="it">Start with three short runs a week, at 7:00 before work. Monday, Wednesday and Friday leave you a rest day between each.</p>
+        <button class="pill dark" id="coach-add" type="button" aria-pressed="false">Place on calendar</button>
+        <small>Sample conversation</small>
+      </div>
+    </div>
+
+    <div class="panel cube">
+      <div class="node" id="mode-node"></div>
+      <div class="part-copy">
+        <h3>The cube</h3>
+        <p>Sixteen LEDs and three ways to read them. Brightness carries status.</p>
+        <div class="modes" role="group" aria-label="Display option" id="modes">
+          <button type="button" data-mode="full" aria-pressed="true"><b>Full glow</b><span>Every light takes the color of the current habit.</span></button>
+          <button type="button" data-mode="fill" aria-pressed="false"><b>Progress fill</b><span>Lights come on as the block goes by.</span></button>
+          <button type="button" data-mode="days" aria-pressed="false"><b>One LED per day</b><span>Each day you keep the habit adds a light.</span></button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="size" id="size">
+    <div class="photo"><img loading="lazy" src="assets/habitnode-size.jpg" width="1500" height="1168" alt="HabitNode with its dimensions marked: 30 mm by 30 mm, 12.5 mm tall"></div>
+    <div class="panel spec">
+      <h2>Small on purpose, still in development</h2>
+      <dl>
+        <div><dt>Size</dt><dd>30 x 30 x 12.5 mm</dd></div>
+        <div><dt>Display</dt><dd>4x4 ARGB LED matrix</dd></div>
+        <div><dt>Controls</dt><dd>3 push buttons</dd></div>
+        <div><dt>Companion</dt><dd>Web dashboard</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="panel lineup">
+    <div><h2>Next up, a lineup that grows with the habit</h2></div>
+    <ul id="lineup"></ul>
+  </section>
+
+  <section class="wait" id="waitlist">
+    <img src="assets/logo.svg" alt="" width="180" height="180">
+    <h2>Small device. Big change.</h2>
+    <p>Leave your email and hear from us when HabitNode is ready to order.</p>
+    <form id="wait-form" novalidate>
+      <label for="wait-email">Email address</label>
+      <div><input id="wait-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required aria-describedby="wait-msg"><button class="pill dark" type="submit">Join the waitlist</button></div>
+      <p id="wait-msg" role="status"></p>
+    </form>
+  </section>
+</main>
+
+<footer class="panel foot">
+  <a class="brand" href="#top" aria-label="Back to top"><img src="assets/logo.svg" alt="" width="28" height="28"><span>Habit<b>Node</b></span></a>
+  <nav aria-label="Footer"><a href="#day">How it works</a><a href="#parts">What you get</a><a href="#size">Size</a><a href="#waitlist">Waitlist</a></nav>
+</footer>
+<script src="js/main.js"></script>
+</body>
+</html>
