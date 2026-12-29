@@ -1,6 +1,6 @@
 {
-  /* Set this to a URL that accepts POST {"email": "..."} to start collecting sign-ups. */
-  const WAITLIST_ENDPOINT = '';
+  /* Saved by worker/index.js. */
+  const WAITLIST_ENDPOINT = '/api/waitlist';
 
   const $ = id => document.getElementById(id);
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -170,7 +170,6 @@
     const bad = !email.value.trim() || !email.checkValidity();
     email.setAttribute('aria-invalid', bad);
     if (bad) { msg.textContent = 'Enter a full email address, like you@example.com.'; email.focus(); return; }
-    if (!WAITLIST_ENDPOINT) { msg.textContent = 'This is a preview. Sign-ups are not being saved yet.'; return; }
     btn.disabled = true;
     msg.textContent = 'Sending…';
     try {

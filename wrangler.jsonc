@@ -2,6 +2,9 @@
   // Cloudflare publishes landing/: the website, and the dashboard at /dash. The firmware stays in the repo.
   "$schema": "https://unpkg.com/wrangler/config-schema.json",
   "name": "habitnode",
+  "main": "worker/index.js",
   "compatibility_date": "2026-12-01",
-  "assets": { "directory": "./landing" }
+  "assets": { "directory": "./landing", "run_worker_first": ["/api/*"] },
+  // Waitlist emails. Cloudflare creates this storage on the first deploy.
+  "kv_namespaces": [{ "binding": "WAITLIST" }]
 }
