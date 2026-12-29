@@ -2,1310 +2,720 @@
 #pragma once
 #include <Arduino.h>
 
-const char DASHBOARD_HTML[] PROGMEM = R"HNODE(<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>HabitNode</title>
-    <link rel="stylesheet" href="styles.css">
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&display=swap" rel="stylesheet">
-</head>
-<body>
-    <div id="login-modal" class="modal-overlay">
-        <form id="login-form" class="modal-content glass-panel login-panel">
-            <div class="logo modal-logo"><div class="logo-dot"></div><h2>HabitNode</h2></div>
-            <p class="modal-subtitle">No device here, so this is a preview. Your plan is saved in this browser only.</p>
-            <input type="text" id="username-input" placeholder="Profile name" aria-label="Profile name" autocomplete="off" required>
-            <button class="primary-btn">Open preview</button>
-        </form>
-    </div>
-
-    <div id="settings-modal" class="modal-overlay">
-        <div class="modal-content glass-panel settings-panel" role="dialog" aria-label="Edit plan">
-            <div class="settings-header">
-                <h2>Edit plan</h2>
-                <button id="close-settings-btn" class="icon-btn" aria-label="Close without saving">&times;</button>
-            </div>
-            <div class="settings-body">
-                <div class="settings-section">
-                    <div class="section-title"><h3>Habits</h3><button id="add-habit-btn" class="text-btn">+ Add habit</button></div>
-                    <div id="habits-editor-list" class="editor-list"></div>
-                </div>
-                <div class="settings-section">
-                    <div class="section-title"><h3>Time blocks</h3><button id="add-schedule-btn" class="text-btn">+ Add block</button></div>
-                    <div id="schedule-editor-list" class="editor-list"></div>
-                </div>
-            </div>
-            <div class="settings-footer">
-                <p id="settings-error" class="error-text" role="alert"></p>
-                <button id="save-settings-btn" class="primary-btn">Save</button>
-            </div>
-        </div>
-    </div>
-
-    <div class="dashboard">
-        <header>
-            <div class="logo"><div class="logo-dot"></div><h1>HabitNode</h1></div>
-            <div class="header-controls">
-                <span id="current-username"></span>
-                <button id="open-settings-btn" class="icon-btn header-btn" title="Edit plan" aria-label="Edit plan">⚙️</button>
-                <button id="logout-btn" class="icon-btn header-btn" title="Switch profile" aria-label="Switch profile">🔌</button>
-                <div class="time-display" id="time-display">00:00:00</div>
-            </div>
-        </header>
-        <p id="notice" class="error-text" role="status"></p>
-
-        <main>
-            <section class="active-habit glass-panel">
-                <div class="status-badge"><span class="live-indicator" id="live-indicator"></span><span id="connection">Connecting</span></div>
-                <h2 id="active-name">HabitNode</h2>
-                <div class="progress-ring-container">
-                    <svg class="progress-ring" width="300" height="300" aria-hidden="true">
-                        <circle class="progress-ring__circle" stroke="rgba(255,255,255,0.05)" stroke-width="12" fill="transparent" r="140" cx="150" cy="150" />
-                        <circle class="progress-ring__circle breathe" id="progress-circle" stroke="#333" stroke-width="12" fill="transparent" r="140" cx="150" cy="150" stroke-dasharray="879.6" stroke-dashoffset="879.6" />
-                    </svg>
-                    <div class="progress-text"><span id="progress-value">0</span><span class="percent">%</span></div>
-                </div>
-                <button id="done-btn" class="primary-btn done-btn" hidden>Mark done</button>
-            </section>
-
-            <div class="side-panel">
-                <section class="matrix-view glass-panel">
-                    <h3>Lights</h3>
-                    <div class="matrix-grid" id="matrix-grid"></div>
-                    <div class="view-switch" id="view-switch" role="group" aria-label="Light view">
-                        <button data-view="0">Full glow</button>
-                        <button data-view="1">Progress</button>
-                        <button data-view="2">Days</button>
-                    </div>
-                </section>
-                <section class="schedule-view glass-panel">
-                    <h3>Today</h3>
-                    <p class="hint">Drag a block to move it, or drag its bottom edge to change its length. Click an empty time to add one.</p>
-                    <div class="day-scroll" id="day-scroll"><div class="day" id="day"></div></div>
-                </section>
-            </div>
-        </main>
-    </div>
-    <script src="app.js"></script>
-</body>
-</html>
-)HNODE";
-
-const char DASHBOARD_JS[] PROGMEM = R"HNODE(// The HabitNode dashboard. The device serves this page at http://habitnode.local
-// and the page then reads and changes the device through /api. Opened anywhere
-// else, it is a preview that keeps its plan in this browser.
-const DAY = 1440, SNAP = 15, LEDS = 16, MAX_HABITS = 12, MAX_BLOCKS = 24, NAME_BYTES = 72;
-const PX_PER_MINUTE = 0.8;
-const $ = id => document.getElementById(id);
-
-const DEFAULT_PLAN = {
-    view: 0,
-    habits: [
-        { id: 1, name: 'Drink water', color: '#2f6bff', days: 0 },
-        { id: 2, name: 'Workout', color: '#ffc400', days: 0 },
-        { id: 3, name: 'Deep work', color: '#ff3b30', days: 0 },
-        { id: 4, name: 'Clean room', color: '#22c55e', days: 0 },
-    ],
-    blocks: [
-        { id: 1, habit: 4, start: 480, end: 510, done: false },
-        { id: 2, habit: 3, start: 540, end: 720, done: false },
-        { id: 3, habit: 2, start: 1020, end: 1080, done: false },
-    ],
-};
-
-let plan = null;        // what the page shows
-let draft = null;       // the copy being edited in settings
-let onDevice = false;
-let reachable = false;
-let user = null;        // preview profile
-let drag = null;
-let busy = 0;           // saves in flight; polling must not overwrite them
-
-// ---------- Helpers ----------
-const clone = x => JSON.parse(JSON.stringify(x));
-const pad = n => String(n).padStart(2, '0');
-const clock = m => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
-const utcOffset = () => -new Date().getTimezoneOffset();
-const minuteNow = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
-const today = () => Math.floor((Date.now() / 60000 + utcOffset()) / DAY);
-const habitOf = (p, id) => p.habits.find(h => h.id === id);
-const activeBlock = () => plan.blocks.find(b => minuteNow() >= b.start && minuteNow() < b.end);
-
-function el(tag, props = {}, ...children) {
-    const node = Object.assign(document.createElement(tag), props);
-    node.append(...children);
-    return node;
-}
-
-// An id that is not in any of the lists, so new items never inherit old history.
-function freeId(...lists) {
-    const used = new Set(lists.flat().map(x => x.id));
-    for (let i = 1; i < 256; i++) if (!used.has(i)) return i;
-    throw new Error('No free id');
-}
-
-// The same rules as planError() in HabitCore.h, in words for people.
-function planProblem(p) {
-    if (p.habits.length > MAX_HABITS) return `HabitNode holds up to ${MAX_HABITS} habits.`;
-    if (p.blocks.length > MAX_BLOCKS) return `HabitNode holds up to ${MAX_BLOCKS} time blocks.`;
-    for (const h of p.habits) {
-        if (!h.name.trim()) return 'Give every habit a name.';
-        if (new TextEncoder().encode(h.name).length > NAME_BYTES) return `"${h.name}" is too long.`;
-    }
-    const sorted = [...p.blocks].sort((a, b) => a.start - b.start);
-    for (const [i, b] of sorted.entries()) {
-        if (!(b.start >= 0 && b.end <= DAY && b.start < b.end))
-            return 'Each block must end after it starts. For a block past midnight, add two blocks.';
-        if (i && b.start < sorted[i - 1].end)
-            return `The blocks at ${clock(sorted[i - 1].start)} and ${clock(b.start)} overlap.`;
-    }
-    return '';
-}
-
-function refreshToday(p) {
-    for (const h of p.habits) {
-        const mine = p.blocks.filter(b => b.habit === h.id);
-        const kept = mine.length > 0 && mine.every(b => b.done);
-        h.days = ((h.days & ~1) | (kept ? 1 : 0)) >>> 0;
-    }
-}
-
-function rollDay(p) {
-    const now = today();
-    if (p.day === now) return false;
-    if (p.day && now > p.day) {
-        const gap = now - p.day;
-        p.habits.forEach(h => { h.days = gap >= 32 ? 0 : (h.days << gap) >>> 0; });
-        p.blocks.forEach(b => { b.done = false; });
-    }
-    p.day = now;
-    return true;
-}
-
-// Plans saved by the first dashboard used whole hours and list positions.
-function upgrade(saved) {
-    if (!saved.schedule) return saved;
-    const hex = n => pad(Number(n).toString(16));
-    const blocks = [];
-    [...saved.schedule].sort((a, b) => a.StartHour - b.StartHour).forEach(s => {
-        const start = Math.max(s.StartHour * 60, blocks.length ? blocks[blocks.length - 1].end : 0);
-        if (saved.habits[s.HabitIndex] && start < s.EndHour * 60)
-            blocks.push({ id: blocks.length + 1, habit: s.HabitIndex + 1, start, end: s.EndHour * 60, done: false });
-    });
-    return {
-        view: 0,
-        habits: saved.habits.map((h, i) => ({ id: i + 1, name: h.Name, color: `#${hex(h.R)}${hex(h.G)}${hex(h.B)}`, days: 0 })),
-        blocks,
-    };
-}
-
-// ---------- Device and preview storage ----------
-async function api(path, body) {
-    const options = body
-        ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-        : {};
-    const r = await fetch(`/api/${path}`, { ...options, signal: AbortSignal.timeout(6000) });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.error || `Error ${r.status}`);
-    return data;
-}
-
-function setPlan(next) {
-    plan = next;
-    plan.blocks.sort((a, b) => a.start - b.start);
-    drawDay();
-    tick();
-}
-
-const savePreview = () => localStorage.setItem(`habitnode_${user}`, JSON.stringify(plan));
-
-// Shows the change at once, then sends it. If the device refuses, puts the old plan back.
-async function change(next, path, body) {
-    const before = plan;
-    refreshToday(next);
-    setPlan(next);
-    if (!onDevice) { savePreview(); return ''; }
-    busy++;
-    try {
-        const saved = await api(path, body);
-        reachable = true;
-        if (busy === 1) setPlan(saved);
-        $('notice').textContent = '';
-        return '';
-    } catch (e) {
-        setPlan(before);
-        const text = `Not saved to HabitNode: ${e.message}`;
-        $('notice').textContent = text;
-        return text;
-    } finally {
-        busy--;
-    }
-}
-
-function savePlan(next) {
-    return change(next, 'config', {
-        utcOffset: utcOffset(),
-        habits: next.habits.map(({ id, name, color }) => ({ id, name, color })),
-        blocks: next.blocks.map(({ id, habit, start, end }) => ({ id, habit, start, end })),
-    });
-}
-
-async function poll() {
-    if (busy || drag) return;
-    try {
-        const state = await api('state');
-        reachable = true;
-        if (busy || drag) return;
-        if (!state.timeKnown || state.utcOffset !== utcOffset())
-            await api('time', { epoch: Math.floor(Date.now() / 1000), utcOffset: utcOffset() });
-        setPlan(state);
-    } catch {
-        reachable = false;
-        tick();
-    }
-}
-
-// ---------- Main screen ----------
-// The same picture as render() in HabitCore.h.
-function ledLevels(block, habit) {
-    const lit = block.done ? LEDS : 1 + Math.floor((minuteNow() - block.start) * LEDS / (block.end - block.start));
-    return Array.from({ length: LEDS }, (_, i) => {
-        if (plan.view === 1) return i < lit ? 1 : 0.15;
-        if (plan.view === 2) return (habit.days >>> (LEDS - 1 - i)) & 1 ? 1 : 0.15;
-        return block.done ? 1 : 0.6;
-    });
-}
-
-function tick() {
-    if (!plan) return;
-    if (!onDevice && rollDay(plan)) { refreshToday(plan); savePreview(); drawDay(); }
-    const d = new Date();
-    $('time-display').textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-    $('connection').textContent = !onDevice ? 'Preview, no device' : reachable ? 'Connected' : 'Device not reachable';
-    $('live-indicator').classList.toggle('on', onDevice && reachable);
-
-    const block = activeBlock(), habit = block && habitOf(plan, block.habit);
-    const color = habit ? habit.color : '#333333';
-    document.documentElement.style.setProperty('--active-color', habit ? color : '#2a2a30');
-    $('active-name').textContent = habit ? habit.name : 'Nothing planned now';
-    const seconds = minuteNow() * 60 + d.getSeconds();
-    const part = !habit ? 0 : block.done ? 1 : (seconds - block.start * 60) / ((block.end - block.start) * 60);
-    $('progress-value').textContent = Math.floor(part * 100);
-    $('progress-circle').setAttribute('stroke', color);
-    $('progress-circle').setAttribute('stroke-dashoffset', 879.6 * (1 - part));
-    $('done-btn').hidden = !habit;
-    $('done-btn').textContent = block && block.done ? 'Done. Undo?' : 'Mark done';
-
-    const levels = habit ? ledLevels(block, habit) : [];
-    [...$('matrix-grid').children].forEach((led, i) => {
-        led.classList.toggle('active', Boolean(habit));
-        led.style.opacity = habit ? levels[i] : 1;
-    });
-    document.querySelectorAll('#view-switch button').forEach(b =>
-        b.setAttribute('aria-pressed', Number(b.dataset.view) === plan.view));
-    const line = document.querySelector('.now-line');
-    if (line) line.style.top = `${minuteNow() * PX_PER_MINUTE}px`;
-    document.querySelectorAll('.day-block').forEach(n =>
-        n.classList.toggle('current', Boolean(block) && Number(n.dataset.id) === block.id));
-}
-
-function toggleDone(id) {
-    const next = clone(plan), b = next.blocks.find(x => x.id === id);
-    if (!b) return;
-    b.done = !b.done;
-    change(next, 'done', { block: id, done: b.done });
-}
-
-// ---------- Day calendar ----------
-function drawDay() {
-    const day = $('day');
-    day.replaceChildren();
-    day.style.height = `${DAY * PX_PER_MINUTE}px`;
-    for (let h = 0; h < 24; h++) {
-        const row = el('div', { className: 'hour', textContent: clock(h * 60) });
-        row.style.top = `${h * 60 * PX_PER_MINUTE}px`;
-        day.append(row);
-    }
-    for (const b of plan.blocks) {
-        const habit = habitOf(plan, b.habit);
-        if (!habit) continue;
-        const check = el('button', { className: 'block-check', textContent: b.done ? '✓' : '' });
-        check.setAttribute('aria-label', `${habit.name} at ${clock(b.start)}, ${b.done ? 'done' : 'not done'}`);
-        check.addEventListener('click', () => toggleDone(b.id));
-        const label = el('span', { className: 'block-label', textContent: `${habit.name}  ${clock(b.start)}–${clock(b.end)}` });
-        const node = el('div', { className: 'day-block' + (b.done ? ' done' : '') }, check, label, el('div', { className: 'block-edge' }));
-        node.dataset.id = b.id;
-        node.style.setProperty('--item-color', habit.color);
-        place(node, b);
-        day.append(node);
-    }
-    day.append(el('div', { className: 'now-line' }));
-}
-
-function place(node, b) {
-    node.style.top = `${b.start * PX_PER_MINUTE}px`;
-    node.style.height = `${(b.end - b.start) * PX_PER_MINUTE}px`;
-}
-
-function dragStart(e) {
-    const node = e.target.closest('.day-block');
-    if (!node || e.target.closest('.block-check') || e.button) return;
-    const b = plan.blocks.find(x => x.id === Number(node.dataset.id));
-    drag = { node, block: clone(b), from: clone(b), y: e.clientY, resize: e.target.classList.contains('block-edge') };
-    node.setPointerCapture(e.pointerId);
-    node.classList.add('dragging');
-}
-
-function dragMove(e) {
-    if (!drag) return;
-    const by = Math.round((e.clientY - drag.y) / PX_PER_MINUTE / SNAP) * SNAP;
-    const { block, from } = drag;
-    if (drag.resize) {
-        block.end = Math.min(DAY, Math.max(from.start + SNAP, from.end + by));
-    } else {
-        const length = from.end - from.start;
-        block.start = Math.min(DAY - length, Math.max(0, from.start + by));
-        block.end = block.start + length;
-    }
-    place(drag.node, block);
-    drag.node.querySelector('.block-label').textContent =
-        `${habitOf(plan, block.habit).name}  ${clock(block.start)}–${clock(block.end)}`;
-}
-
-function dragEnd(e) {
-    if (!drag) return;
-    const { block, from } = drag;
-    drag = null;
-    const next = clone(plan);
-    const i = next.blocks.findIndex(b => b.id === block.id);
-    const moved = block.start !== from.start || block.end !== from.end;
-    if (e.type === 'pointercancel' || !moved || i < 0) return drawDay();
-    next.blocks[i] = { ...next.blocks[i], start: block.start, end: block.end };
-    const problem = planProblem(next);
-    $('notice').textContent = problem;
-    if (problem) return drawDay();
-    savePlan(next);
-}
-
-function addAt(e) {
-    if (e.target.closest('.day-block') || !plan.habits.length) return;
-    const minute = (e.clientY - $('day').getBoundingClientRect().top) / PX_PER_MINUTE;
-    const start = Math.min(DAY - SNAP, Math.max(0, Math.floor(minute / 30) * 30));
-    const later = plan.blocks.filter(b => b.end > start).map(b => b.start);
-    const end = Math.min(start + 30, DAY, ...later.filter(s => s > start));
-    openSettings({ start, end });
-}
-
-// ---------- Plan editor. It works on `draft`, so nothing is lost or saved early. ----------
-function openSettings(block) {
-    draft = clone(plan);
-    if (block) draft.blocks.push({ id: freeId(draft.blocks), habit: draft.habits[0].id, done: false, ...block });
-    $('settings-error').textContent = '';
-    drawEditor();
-    $('settings-modal').classList.add('active');
-    if (block) $('schedule-editor-list').lastElementChild.scrollIntoView({ block: 'center' });
-}
-
-function closeSettings() {
-    $('settings-modal').classList.remove('active');
-    draft = null;
-}
-
-function drawEditor() {
-    $('habits-editor-list').replaceChildren(...draft.habits.map(h => {
-        const name = el('input', { type: 'text', value: h.name, placeholder: 'Habit name', className: 'habit-name-input' });
-        const color = el('input', { type: 'color', value: h.color, className: 'color-picker' });
-        const remove = el('button', { className: 'delete-btn', textContent: '×' });
-        name.setAttribute('aria-label', 'Habit name');
-        color.setAttribute('aria-label', 'Color');
-        remove.setAttribute('aria-label', `Delete ${h.name} and its time blocks`);
-        name.addEventListener('input', () => { h.name = name.value; });
-        name.addEventListener('change', drawEditor);
-        color.addEventListener('input', () => { h.color = color.value; });
-        remove.addEventListener('click', () => {
-            draft.habits = draft.habits.filter(x => x !== h);
-            draft.blocks = draft.blocks.filter(b => b.habit !== h.id);
-            drawEditor();
-        });
-        return el('div', { className: 'editor-item' }, name, color, remove);
-    }));
-
-    $('schedule-editor-list').replaceChildren(...draft.blocks.map(b => {
-        const pick = el('select', {}, ...draft.habits.map(h => el('option', { value: h.id, textContent: h.name, selected: h.id === b.habit })));
-        pick.setAttribute('aria-label', 'Habit');
-        pick.addEventListener('change', () => { b.habit = Number(pick.value); });
-        const time = (key, label) => {
-            // A time field has no 24:00, so an end of 00:00 means midnight.
-            const input = el('input', { type: 'time', value: clock(b[key] % DAY), required: true });
-            input.setAttribute('aria-label', label);
-            input.addEventListener('input', () => {
-                const [h, m] = input.value.split(':').map(Number);
-                b[key] = input.value ? h * 60 + m : NaN;
-                if (key === 'end' && b.end === 0) b.end = DAY;
-            });
-            return input;
-        };
-        const remove = el('button', { className: 'delete-btn', textContent: '×' });
-        remove.setAttribute('aria-label', 'Delete block');
-        remove.addEventListener('click', () => { draft.blocks = draft.blocks.filter(x => x !== b); drawEditor(); });
-        return el('div', { className: 'editor-item' }, pick,
-            el('div', { className: 'time-selects' }, time('start', 'Start'), 'to', time('end', 'End')), remove);
-    }));
-    $('add-schedule-btn').disabled = draft.habits.length === 0;
-}
-
-function addHabit() {
-    draft.habits.push({ id: freeId(draft.habits, plan.habits), name: '', color: '#2f6bff', days: 0 });
-    drawEditor();
-    $('habits-editor-list').lastElementChild.querySelector('input').focus();
-}
-
-function addBlock() {
-    const start = Math.min(DAY - 30, Math.max(0, ...draft.blocks.map(b => b.end || 0)));
-    draft.blocks.push({ id: freeId(draft.blocks, plan.blocks), habit: draft.habits[0].id, start, end: start + 30, done: false });
-    drawEditor();
-}
-
-async function saveSettings() {
-    const next = clone(draft);
-    next.habits.forEach(h => { h.name = h.name.trim(); });
-    // Moving a block to another habit clears its mark, as the device does.
-    next.blocks.forEach(b => {
-        const old = plan.blocks.find(x => x.id === b.id);
-        b.done = Boolean(old && old.habit === b.habit && old.done);
-    });
-    const problem = planProblem(next);
-    if (problem) { $('settings-error').textContent = problem; return; }
-    $('save-settings-btn').disabled = true;
-    const error = await savePlan(next);
-    $('save-settings-btn').disabled = false;
-    if (error) $('settings-error').textContent = error;
-    else closeSettings();
-}
-
-// ---------- Start ----------
-function openPreview(name) {
-    user = name;
-    localStorage.setItem('habitnode_session', name);
-    $('current-username').textContent = name;
-    $('login-modal').classList.remove('active');
-    let saved = null;
-    try { saved = JSON.parse(localStorage.getItem(`habitnode_${name}`)); } catch { /* unreadable: start again */ }
-    const next = saved && saved.habits ? upgrade(saved) : clone(DEFAULT_PLAN);
-    rollDay(next);
-    setPlan(next);
-    savePreview();
-    showNow();
-}
-
-const showNow = () => { $('day-scroll').scrollTop = minuteNow() * PX_PER_MINUTE - 120; };
-
-async function start() {
-    for (let i = 0; i < LEDS; i++) $('matrix-grid').append(el('div', { className: 'led' }));
-    $('open-settings-btn').addEventListener('click', () => plan && openSettings());
-    $('close-settings-btn').addEventListener('click', closeSettings);
-    $('save-settings-btn').addEventListener('click', saveSettings);
-    $('add-habit-btn').addEventListener('click', addHabit);
-    $('add-schedule-btn').addEventListener('click', addBlock);
-    $('done-btn').addEventListener('click', () => { const b = activeBlock(); if (b) toggleDone(b.id); });
-    $('view-switch').addEventListener('click', e => {
-        if (!e.target.dataset.view || !plan) return;
-        const view = Number(e.target.dataset.view);
-        change({ ...clone(plan), view }, 'view', { view });
-    });
-    $('day').addEventListener('pointerdown', dragStart);
-    $('day').addEventListener('pointermove', dragMove);
-    $('day').addEventListener('pointerup', dragEnd);
-    $('day').addEventListener('pointercancel', dragEnd);
-    $('day').addEventListener('click', addAt);
-    $('login-form').addEventListener('submit', e => {
-        e.preventDefault();
-        const name = $('username-input').value.trim();
-        if (name) openPreview(name);
-    });
-    $('logout-btn').addEventListener('click', () => {
-        localStorage.removeItem('habitnode_session');
-        $('login-modal').classList.add('active');
-    });
-
-    setInterval(tick, 1000);
-    try {
-        onDevice = location.protocol.startsWith('http') && (await api('state')).device === 'habitnode';
-    } catch { onDevice = false; }
-    // The device serves this page, so a slow first answer there is not a preview.
-    if (!onDevice && /^(habitnode\.local|\d+\.\d+\.\d+\.\d+)$/.test(location.hostname) && location.port === '') onDevice = true;
-    if (onDevice) {
-        $('logout-btn').hidden = true;
-        $('save-settings-btn').textContent = 'Save to HabitNode';
-        await poll();
-        if (plan) showNow();
-        setInterval(poll, 5000);
-        return;
-    }
-    const session = localStorage.getItem('habitnode_session');
-    if (session) openPreview(session);
-    else $('login-modal').classList.add('active');
-}
-start();
-)HNODE";
-
-const char DASHBOARD_CSS[] PROGMEM = R"HNODE(:root {
-    --bg-dark: #09090b;
-    --panel-bg: rgba(25, 25, 30, 0.4);
-    --panel-border: rgba(255, 255, 255, 0.05);
-    --text-main: #ffffff;
-    --text-muted: #888899;
-}
-
-* {
-    box-sizing: border-box;
-    margin: 0;
-    padding: 0;
-}
-
-body {
-    font-family: 'Outfit', sans-serif;
-    background-color: var(--bg-dark);
-    background-image:
-        radial-gradient(circle at 15% 50%, rgba(0, 150, 255, 0.03), transparent 25%),
-        radial-gradient(circle at 85% 30%, rgba(200, 0, 255, 0.03), transparent 25%);
-    color: var(--text-main);
-    min-height: 100vh;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-}
-
-.dashboard {
-    width: 100%;
-    max-width: 1100px;
-    display: flex;
-    flex-direction: column;
-    gap: 2rem;
-    padding: 2rem;
-}
-
-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-}
-
-.header-controls {
-    display: flex;
-    align-items: center;
-    gap: 1.5rem;
-}
-
-#current-username {
-    color: #fff;
-    font-weight: 600;
-}
-
-.header-btn {
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid var(--panel-border);
-    border-radius: 50%;
-    width: 40px;
-    height: 40px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 1.2rem;
-    cursor: pointer;
-    transition: all 0.3s ease;
-}
-
-.header-btn:hover {
-    background: rgba(255, 255, 255, 0.15);
-    transform: translateY(-2px);
-    box-shadow: 0 5px 15px rgba(0, 0, 0, 0.3);
-}
-
-.icon-btn {
-    background: none;
-    border: none;
-    color: var(--text-main);
-    cursor: pointer;
-    font-size: 1.5rem;
-}
-
-.logo {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-}
-
-.logo-dot {
-    width: 12px;
-    height: 12px;
-    background: #fff;
-    border-radius: 50%;
-    box-shadow: 0 0 15px rgba(255, 255, 255, 0.7);
-}
-
-header h1 {
-    font-size: 1.5rem;
-    font-weight: 600;
-    letter-spacing: 2px;
-    text-transform: uppercase;
-}
-
-.time-display {
-    font-size: 2rem;
-    font-weight: 300;
-    font-variant-numeric: tabular-nums;
-    color: var(--text-muted);
-}
-
-main {
-    display: grid;
-    grid-template-columns: 1.2fr 1fr;
-    gap: 2rem;
-}
-
-@media (max-width: 900px) {
-    main {
-        grid-template-columns: 1fr;
-    }
-}
-
-.glass-panel {
-    background: var(--panel-bg);
-    border: 1px solid var(--panel-border);
-    border-radius: 24px;
-    padding: 2.5rem;
-    backdrop-filter: blur(24px);
-    -webkit-backdrop-filter: blur(24px);
-    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4);
-    position: relative;
-}
-
-.active-habit {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    position: relative;
-    overflow: hidden;
-    min-height: 500px;
-}
-
-.active-habit::before {
-    content: '';
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    width: 350px;
-    height: 350px;
-    background: var(--active-color, #0096FF);
-    opacity: 0.1;
-    filter: blur(100px);
-    border-radius: 50%;
-    z-index: 0;
-    transition: background 1.5s ease;
-}
-
-.status-badge {
-    position: absolute;
-    top: 2rem;
-    left: 2.5rem;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 0.8rem;
-    font-weight: 600;
-    letter-spacing: 1px;
-    color: var(--text-muted);
-    background: rgba(0, 0, 0, 0.5);
-    padding: 6px 14px;
-    border-radius: 100px;
-    border: 1px solid var(--panel-border);
-    z-index: 2;
-}
-
-.live-indicator {
-    width: 8px;
-    height: 8px;
-    background: #ff3b30;
-    border-radius: 50%;
-    box-shadow: 0 0 10px #ff3b30;
-    animation: pulseLive 2s infinite;
-}
-
-@keyframes pulseLive {
-    0% {
-        transform: scale(1);
-        opacity: 1;
-    }
-
-    50% {
-        transform: scale(1.3);
-        opacity: 0.4;
-    }
-
-    100% {
-        transform: scale(1);
-        opacity: 1;
-    }
-}
-
-#active-name {
-    font-size: 3rem;
-    font-weight: 800;
-    z-index: 1;
-    margin-bottom: 2.5rem;
-    text-align: center;
-    text-shadow: 0 0 30px rgba(255, 255, 255, 0.1);
-}
-
-.progress-ring-container {
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 1;
-}
-
-.progress-ring {
-    transform: rotate(-90deg);
-}
-
-.progress-ring__circle {
-    transition: stroke-dashoffset 1.5s cubic-bezier(0.4, 0, 0.2, 1), stroke 1.5s ease;
-}
-
-.breathe {
-    animation: breatheEffect 4s ease-in-out infinite;
-    transform-origin: center;
-}
-
-@keyframes breatheEffect {
-    0% {
-        filter: drop-shadow(0 0 8px var(--active-color, #0096FF)) brightness(1);
-    }
-
-    50% {
-        filter: drop-shadow(0 0 20px var(--active-color, #0096FF)) brightness(1.2);
-    }
-
-    100% {
-        filter: drop-shadow(0 0 8px var(--active-color, #0096FF)) brightness(1);
-    }
-}
-
-.progress-text {
-    position: absolute;
-    font-size: 5rem;
-    font-weight: 300;
-    display: flex;
-    align-items: baseline;
-    text-shadow: 0 0 20px rgba(255, 255, 255, 0.2);
-}
-
-.percent {
-    font-size: 2rem;
-    color: var(--text-muted);
-    margin-left: 5px;
-}
-
-.side-panel {
-    display: flex;
-    flex-direction: column;
-    gap: 2rem;
-}
-
-.matrix-view {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 1.5rem;
-}
-
-.matrix-view h3,
-.schedule-view h3 {
-    font-size: 1.1rem;
-    font-weight: 400;
-    color: var(--text-muted);
-    align-self: flex-start;
-    letter-spacing: 1px;
-}
-
-.matrix-grid {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 16px;
-    background: #000;
-    padding: 30px;
-    border-radius: 20px;
-    box-shadow: inset 0 0 30px rgba(0, 0, 0, 0.8), 0 20px 40px rgba(0, 0, 0, 0.5);
-    border: 1px solid #1a1a1a;
-}
-
-.led {
-    width: 24px;
-    height: 24px;
-    border-radius: 50%;
-    background: #0a0a0a;
-    box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.8);
-    transition: background 1s ease, box-shadow 1s ease;
-    position: relative;
-}
-
-/* Glass dome effect over the LED */
-.led::after {
-    content: '';
-    position: absolute;
-    top: 2px;
-    left: 4px;
-    width: 8px;
-    height: 6px;
-    background: rgba(255, 255, 255, 0.3);
-    border-radius: 50% 50% 0 0;
-    transform: rotate(-30deg);
-}
-
-.led.active {
-    background: var(--active-color, #0096FF);
-    box-shadow: 0 0 20px var(--active-color, #0096FF), inset 0 0 10px rgba(255, 255, 255, 0.8);
-    animation: ledBreathe 4s ease-in-out infinite;
-}
-
-@keyframes ledBreathe {
-    0% {
-        transform: scale(1);
-        filter: brightness(0.9);
-    }
-
-    50% {
-        transform: scale(1.03);
-        filter: brightness(1.1);
-    }
-
-    100% {
-        transform: scale(1);
-        filter: brightness(0.9);
-    }
-}
-
-.schedule-view {
-    flex-grow: 1;
-}
-
-/* Modals & Overlays */
-.modal-overlay {
-    position: fixed;
-    top: 0;
-    left: 0;
-    width: 100vw;
-    height: 100vh;
-    background: rgba(0, 0, 0, 0.8);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-    z-index: 100;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.4s ease;
-}
-
-.modal-overlay.active {
-    opacity: 1;
-    pointer-events: all;
-}
-
-.modal-content {
-    transform: translateY(20px);
-    transition: transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
-    width: 90%;
-}
-
-.modal-overlay.active .modal-content {
-    transform: translateY(0);
-}
-
-.login-panel {
-    max-width: 400px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    text-align: center;
-    gap: 1.5rem;
-    padding: 3rem;
-}
-
-.modal-logo {
-    margin-bottom: 0.5rem;
-}
-
-.modal-subtitle {
-    color: var(--text-muted);
-    font-size: 0.9rem;
-    margin-bottom: 1rem;
-}
-
-input[type="text"],
-input[type="time"],
-select {
-    width: 100%;
-    padding: 1rem 1.2rem;
-    background: rgba(0, 0, 0, 0.3);
-    border: 1px solid var(--panel-border);
-    border-radius: 12px;
-    color: #fff;
-    font-family: 'Outfit', sans-serif;
-    font-size: 1rem;
-    outline: none;
-    transition: all 0.3s ease;
-}
-
-input[type="text"]:focus,
-select:focus {
-    border-color: rgba(255, 255, 255, 0.3);
-    box-shadow: 0 0 15px rgba(255, 255, 255, 0.1);
-}
-
-.primary-btn {
-    width: 100%;
-    padding: 1rem;
-    background: #fff;
-    color: #000;
-    border: none;
-    border-radius: 12px;
-    font-weight: 600;
-    font-size: 1rem;
-    cursor: pointer;
-    font-family: inherit;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    transition: all 0.3s ease;
-}
-
-.primary-btn:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 10px 20px rgba(255, 255, 255, 0.2);
-}
-
-.settings-panel {
-    max-width: 800px;
-    max-height: 90vh;
-    display: flex;
-    flex-direction: column;
-    padding: 0;
-    overflow: hidden;
-}
-
-.settings-header,
-.settings-footer {
-    padding: 1.5rem 2.5rem;
-    background: rgba(0, 0, 0, 0.2);
-}
-
-.settings-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    border-bottom: 1px solid var(--panel-border);
-}
-
-.settings-footer {
-    border-top: 1px solid var(--panel-border);
-}
-
-.settings-body {
-    padding: 2.5rem;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 3rem;
-}
-
-/* Custom Scrollbar for Settings */
-.settings-body::-webkit-scrollbar {
-    width: 8px;
-}
-
-.settings-body::-webkit-scrollbar-track {
-    background: rgba(0, 0, 0, 0.1);
-}
-
-.settings-body::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.1);
-    border-radius: 4px;
-}
-
-.section-title {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 1.5rem;
-    color: var(--text-muted);
-}
-
-.text-btn {
-    background: none;
-    border: none;
-    color: #0096FF;
-    font-weight: 600;
-    cursor: pointer;
-    font-size: 0.9rem;
-}
-
-.text-btn:hover {
-    color: #33b5ff;
-}
-
-.editor-list {
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
-}
-
-.editor-item {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    background: rgba(0, 0, 0, 0.3);
-    padding: 1rem;
-    border-radius: 12px;
-    border: 1px solid transparent;
-    transition: border 0.3s;
-}
-
-.editor-item:focus-within {
-    border-color: rgba(255, 255, 255, 0.1);
-}
-
-.color-picker {
-    width: 40px;
-    height: 40px;
-    border: none;
-    border-radius: 8px;
-    cursor: pointer;
-    background: none;
-    padding: 0;
-    overflow: hidden;
-}
-
-.color-picker::-webkit-color-swatch-wrapper {
-    padding: 0;
-}
-
-.color-picker::-webkit-color-swatch {
-    border: 2px solid rgba(255, 255, 255, 0.2);
-    border-radius: 8px;
-}
-
-.delete-btn {
-    background: rgba(255, 59, 48, 0.1);
-    color: #ff3b30;
-    border: 1px solid rgba(255, 59, 48, 0.2);
-    border-radius: 8px;
-    width: 40px;
-    height: 40px;
-    cursor: pointer;
-    font-size: 1.2rem;
-    transition: all 0.2s;
-}
-
-.delete-btn:hover {
-    background: rgba(255, 59, 48, 0.3);
-}
-
-.time-selects {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-}
-
-select {
-    padding: 0.8rem;
-    width: auto;
-    min-width: 120px;
-}
-
-select option {
-    background: #1a1a1a;
-    color: #fff;
-}
-
-[hidden] {
-    display: none !important;
-}
-
-.live-indicator:not(.on) {
-    background: #888899;
-    box-shadow: none;
-    animation: none;
-}
-
-.live-indicator.on {
-    background: #22c55e;
-    box-shadow: 0 0 10px #22c55e;
-}
-
-.error-text {
-    color: #ff8a80;
-    min-height: 1.4em;
-}
-
-.done-btn {
-    width: auto;
-    padding: 0.8rem 2rem;
-    margin-top: 2rem;
-    z-index: 1;
-}
-
-.view-switch {
-    display: flex;
-    gap: 0.5rem;
-}
-
-.view-switch button {
-    background: rgba(255, 255, 255, 0.05);
-    color: var(--text-main);
-    border: 1px solid var(--panel-border);
-    border-radius: 100px;
-    padding: 0.5rem 1rem;
-    font: inherit;
-    font-size: 0.9rem;
-    cursor: pointer;
-}
-
-.view-switch button[aria-pressed="true"] {
-    background: #fff;
-    color: #000;
-}
-
-.hint {
-    color: var(--text-muted);
-    font-size: 0.85rem;
-    margin: 0.5rem 0 1rem;
-}
-
-.day-scroll {
-    height: 420px;
-    overflow-y: auto;
-    border-radius: 12px;
-    background: rgba(0, 0, 0, 0.3);
-}
-
-.day {
-    position: relative;
-}
-
-.hour {
-    position: absolute;
-    left: 0;
-    right: 0;
-    padding: 2px 8px;
-    border-top: 1px solid rgba(255, 255, 255, 0.07);
-    font-size: 0.75rem;
-    color: var(--text-muted);
-}
-
-.day-block {
-    position: absolute;
-    left: 56px;
-    right: 8px;
-    min-height: 12px;
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 2px 8px;
-    overflow: hidden;
-    border-radius: 8px;
-    border-left: 4px solid var(--item-color);
-    background: color-mix(in srgb, var(--item-color) 28%, #15151a);
-    font-size: 0.85rem;
-    line-height: 18px;
-    cursor: grab;
-    touch-action: none;
-    user-select: none;
-}
-
-.day-block.current {
-    box-shadow: 0 0 14px color-mix(in srgb, var(--item-color) 60%, transparent);
-}
-
-.day-block.done .block-label {
-    text-decoration: line-through;
-    opacity: 0.7;
-}
-
-.day-block.dragging {
-    cursor: grabbing;
-    z-index: 3;
-    opacity: 0.85;
-}
-
-.block-check {
-    flex: none;
-    width: 18px;
-    height: 18px;
-    line-height: 14px;
-    border: 1px solid rgba(255, 255, 255, 0.6);
-    border-radius: 50%;
-    background: none;
-    color: #fff;
-    cursor: pointer;
-}
-
-.block-label {
-    white-space: nowrap;
-}
-
-.block-edge {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 6px;
-    cursor: ns-resize;
-}
-
-.now-line {
-    position: absolute;
-    left: 48px;
-    right: 0;
-    border-top: 2px solid #fff;
-    pointer-events: none;
-    z-index: 2;
-}
-
-button:focus-visible,
-input:focus-visible {
-    outline: 2px solid #fff;
-    outline-offset: 2px;
-}
-
-@media (max-width: 600px) {
-    .dashboard {
-        padding: 1rem;
-    }
-
-    .glass-panel {
-        padding: 1.5rem;
-    }
-
-    .time-display {
-        display: none;
-    }
-
-    .status-badge {
-        position: static;
-        margin-bottom: 1.5rem;
-    }
-
-    .editor-item {
-        flex-wrap: wrap;
-    }
-}
-)HNODE";
+const uint8_t DASHBOARD_HTML[] PROGMEM = {
+31,139,8,0,0,0,0,0,2,255,149,85,93,115,155,56,20,125,239,175,80,233,164,60,164,54,24,199,73,155,5,183,
+227,214,217,143,153,116,59,147,221,135,125,188,128,12,218,8,137,145,100,83,255,251,94,73,96,112,54,157,110,31,48,151,
+123,143,142,206,253,144,156,190,252,244,231,199,191,254,249,178,37,181,105,248,250,69,106,95,132,131,168,178,128,138,192,58,
+40,148,248,106,168,1,82,212,160,52,53,89,176,55,187,217,219,96,112,11,104,104,22,28,24,237,90,169,76,64,10,41,
+12,21,8,235,88,105,234,172,164,7,86,208,153,251,120,67,152,96,134,1,159,233,2,56,205,22,150,196,48,195,233,250,
+55,200,153,249,44,75,154,70,222,241,34,229,76,60,18,69,121,22,48,228,12,72,173,232,46,11,74,48,112,203,26,168,
+104,164,15,213,229,215,134,191,185,88,126,68,147,160,41,116,22,214,198,180,183,81,212,117,221,188,91,206,165,170,162,36,
+142,99,11,14,137,85,185,145,95,179,48,38,49,89,196,238,9,47,150,91,100,80,180,48,196,75,14,173,151,212,148,85,
+181,233,63,20,174,73,146,144,236,24,231,89,120,145,44,23,219,100,153,108,195,104,178,24,33,139,171,144,28,253,171,167,
+90,38,35,147,181,45,209,205,132,39,185,187,222,220,221,61,229,89,253,52,207,93,178,185,137,87,223,209,179,250,255,60,
+219,213,213,219,171,79,223,209,243,19,60,201,246,221,246,122,51,240,216,234,163,21,156,117,85,155,35,167,186,166,212,12,
+189,245,158,121,161,245,143,144,182,201,26,187,188,195,97,211,243,74,202,138,83,104,25,174,149,77,132,235,147,247,59,104,
+24,63,102,191,227,48,170,219,14,117,126,184,138,227,95,86,248,92,227,115,19,199,175,123,196,31,212,108,20,48,161,47,
+239,165,144,30,186,26,195,15,45,20,244,242,87,37,13,213,143,167,168,35,40,153,110,57,28,51,221,65,107,5,71,253,
+105,201,101,121,196,87,201,14,164,224,160,117,22,64,107,1,132,164,160,89,73,7,175,181,157,219,6,6,39,151,149,28,
+178,124,85,130,174,115,9,170,12,8,40,6,51,14,185,173,199,233,176,144,17,176,78,117,11,130,176,210,83,204,26,80,
+143,232,140,172,183,143,245,59,116,210,194,39,7,206,67,34,232,165,76,116,11,56,104,90,88,238,6,56,95,223,111,63,
+255,141,112,103,167,24,155,192,2,183,179,51,166,74,239,177,176,86,5,6,240,23,153,255,187,7,94,16,136,200,207,53,
+150,210,120,70,140,206,236,199,121,38,67,196,222,61,99,40,122,66,98,165,143,80,217,77,144,207,42,217,107,170,252,2,
+111,213,172,44,233,147,226,13,153,90,196,172,191,205,70,222,9,89,165,220,134,249,136,30,196,162,202,92,157,179,54,123,
+67,177,39,15,112,160,37,145,130,212,182,57,2,155,51,23,212,156,137,78,243,189,49,242,180,144,229,70,16,28,66,172,
+178,219,72,119,204,20,245,204,235,159,54,226,129,85,130,200,61,86,213,93,175,19,135,85,228,56,199,178,224,44,216,217,
+116,102,131,220,125,169,236,120,83,53,108,109,36,206,244,51,25,215,11,167,196,109,99,201,235,197,58,109,189,184,125,126,
+242,182,207,231,227,210,241,169,20,6,198,22,140,18,189,136,94,81,123,106,11,167,170,159,152,222,84,210,102,169,13,152,
+189,158,240,180,147,182,91,180,253,71,8,166,153,251,124,123,7,194,0,79,147,31,34,103,122,172,181,206,79,184,145,160,
+123,1,189,121,38,96,216,33,213,133,98,173,33,230,216,98,176,145,229,30,203,65,180,42,220,29,49,255,215,33,61,198,
+138,232,111,146,200,255,61,127,3,201,95,199,194,175,7,0,0};
+
+const uint8_t DASHBOARD_JS[] PROGMEM = {
+31,139,8,0,0,0,0,0,2,255,197,125,235,114,219,72,178,230,127,63,69,89,237,105,130,199,36,68,81,23,219,178,
+36,135,111,61,246,25,95,58,218,158,233,233,208,104,70,32,1,137,24,145,0,7,0,37,177,101,70,244,59,156,31,27,
+27,113,206,223,125,133,253,191,251,38,253,36,155,95,102,21,80,5,128,146,123,206,68,108,79,140,5,2,117,175,188,103,
+86,214,230,166,250,60,137,212,155,96,20,23,31,210,48,82,97,144,79,70,105,144,133,190,122,91,168,108,145,228,42,78,
+84,113,149,170,249,52,24,71,249,254,189,205,77,213,87,19,84,72,168,130,159,68,197,38,42,169,139,40,154,231,170,160,
+214,168,100,162,210,100,26,39,81,79,45,146,48,202,84,160,242,104,156,69,133,26,163,142,250,20,69,234,42,205,46,162,
+108,51,24,143,211,69,82,248,127,207,125,221,116,81,204,247,55,55,171,30,166,233,56,152,170,56,167,38,178,203,40,84,
+163,37,247,18,70,151,241,152,58,8,146,80,141,39,65,114,30,229,214,123,21,198,89,52,46,166,75,255,94,60,155,167,
+89,161,110,212,152,90,186,232,225,15,6,246,242,227,187,143,63,124,234,169,87,207,127,234,209,180,151,207,139,158,58,203,
+162,232,109,216,147,233,125,60,235,81,175,31,147,158,122,255,252,207,127,123,243,252,197,219,207,84,60,137,174,94,160,29,
+21,228,106,36,13,210,43,94,64,188,226,154,189,123,138,254,155,7,212,18,214,226,251,44,29,77,163,89,79,101,17,117,
+144,79,62,167,212,29,253,74,167,211,87,120,248,241,245,235,63,208,40,168,241,171,40,186,160,111,31,207,212,138,198,146,
+206,84,199,223,204,22,211,40,167,229,233,60,189,119,111,156,38,121,161,62,125,120,254,189,58,84,91,187,61,245,238,245,
+171,79,120,220,235,169,55,31,255,248,195,223,190,255,51,253,218,25,60,213,37,255,244,246,245,143,248,126,220,249,110,49,
+157,170,243,105,122,213,233,169,14,13,232,156,6,146,227,153,70,144,119,78,168,165,183,191,127,243,89,202,190,147,82,239,
+163,48,94,204,240,244,38,62,159,116,78,76,163,15,168,80,174,14,143,84,152,142,23,179,136,246,238,31,139,40,91,126,
+138,166,180,224,105,230,229,93,26,233,148,246,154,225,224,80,37,212,245,83,37,255,209,14,95,77,130,66,192,36,56,143,
+84,62,73,175,114,46,157,38,175,100,231,14,213,89,48,205,163,167,252,54,139,2,218,92,90,62,122,93,100,11,253,22,
+80,212,108,217,192,94,39,183,161,141,26,118,193,85,90,192,40,104,178,39,166,62,183,112,124,163,102,4,26,69,116,77,
+192,192,187,155,19,128,133,33,65,221,234,132,235,133,89,112,110,122,230,23,163,69,190,164,23,131,170,29,52,148,7,151,
+17,99,206,217,148,214,174,120,170,230,180,217,113,114,174,102,11,90,193,36,165,233,94,70,217,85,22,23,17,134,61,227,
+166,176,22,201,31,34,52,215,193,110,3,29,202,255,212,155,104,58,143,178,220,122,165,247,35,202,199,102,71,62,21,25,
+117,66,59,224,103,17,227,171,183,121,252,237,193,209,70,231,100,243,156,0,31,69,78,191,253,230,193,205,216,167,249,103,
+47,105,65,158,23,222,160,187,122,122,218,53,187,187,40,198,31,207,206,242,8,171,227,117,81,163,79,240,173,94,5,69,
+228,117,253,243,168,248,28,207,162,159,9,131,164,148,87,86,156,197,201,162,136,62,164,87,101,69,194,56,254,18,98,193,
+202,54,158,210,158,22,139,44,81,33,90,123,147,46,178,156,138,255,155,218,27,168,135,242,238,61,183,148,163,232,202,180,
+94,0,103,202,150,25,93,61,180,231,39,233,149,215,237,85,195,246,186,229,136,226,252,179,174,53,66,37,224,178,55,234,
+73,83,86,49,254,157,151,109,3,130,124,217,123,255,44,158,22,81,230,233,134,202,26,193,184,136,47,35,33,3,166,154,
+180,66,75,116,22,39,161,199,29,150,43,66,37,142,104,16,126,94,4,68,136,190,253,214,249,114,64,31,162,36,44,27,
+191,136,230,188,246,19,130,188,243,148,219,246,38,62,15,241,232,232,72,222,125,171,182,76,113,12,55,137,194,122,13,170,
+98,190,124,81,82,189,219,94,63,202,198,132,195,168,63,167,209,81,19,211,41,55,65,127,213,51,245,62,40,38,126,70,
+20,58,244,182,6,3,218,38,20,82,155,82,106,95,227,129,180,148,102,175,192,7,14,213,156,151,81,29,30,10,158,80,
+43,157,95,127,249,143,14,21,63,125,112,51,95,253,238,180,26,251,34,35,210,78,93,19,145,37,126,16,114,199,84,40,
+89,169,7,55,120,177,162,103,110,104,11,173,160,137,78,222,89,149,13,76,163,228,188,152,124,38,116,165,70,102,188,230,
+180,158,4,73,207,208,202,108,133,133,62,149,126,31,122,51,26,246,222,160,235,23,233,119,241,117,68,243,233,174,212,164,
+108,10,43,164,27,186,66,67,87,210,237,240,17,58,126,21,196,211,37,122,151,183,219,60,154,31,133,88,231,213,251,39,
+123,230,61,109,40,191,55,164,221,64,146,247,55,226,41,93,105,159,54,35,198,78,116,253,191,167,113,226,129,208,130,114,
+158,45,18,2,47,34,90,69,26,228,133,7,90,212,85,55,204,81,52,188,210,16,31,120,157,111,248,59,170,224,83,225,
+163,224,203,52,41,100,51,241,203,124,25,79,131,60,127,23,231,133,79,164,204,235,164,137,169,52,158,70,65,6,124,78,
+23,212,17,154,243,11,250,149,153,54,171,55,32,48,130,250,40,170,33,222,106,56,139,102,68,208,164,237,158,218,222,29,
+12,168,141,21,147,176,239,226,233,148,73,33,19,126,0,101,46,188,141,250,158,198,212,116,41,114,228,196,180,67,38,142,
+19,34,159,126,181,18,139,249,121,22,132,145,7,170,26,154,197,136,207,148,119,95,191,209,20,69,160,209,124,228,111,126,
+62,158,68,33,177,80,83,173,90,199,73,116,13,194,196,192,26,132,222,135,197,108,68,59,148,0,64,52,29,221,218,235,
+234,165,192,127,32,209,180,175,76,236,203,151,220,9,189,170,26,199,127,204,111,242,125,249,234,203,47,127,22,204,61,224,
+168,236,63,191,244,98,162,121,91,36,111,248,31,2,48,158,83,162,205,52,44,66,222,31,186,43,243,248,251,234,241,69,
+119,117,218,237,246,156,190,132,84,153,190,204,116,13,192,49,91,176,135,113,156,251,44,172,188,37,185,236,250,164,235,231,
+36,27,121,94,64,236,78,176,222,255,4,34,5,178,76,178,216,168,250,69,132,109,26,20,239,49,135,220,204,193,157,116,
+181,178,66,231,14,133,120,204,130,107,47,183,90,5,165,239,41,161,120,245,234,188,109,92,153,232,101,238,191,78,194,178,
+74,185,201,196,178,27,245,100,91,220,10,205,82,166,1,94,49,179,244,246,114,232,55,5,211,65,106,179,7,252,239,214,
+250,91,89,235,191,146,79,171,123,86,243,213,162,16,113,48,219,194,2,223,101,28,93,153,23,120,86,95,190,40,90,10,
+150,16,204,123,254,161,158,61,163,129,220,187,19,154,38,76,234,111,148,239,203,91,48,66,60,211,24,173,65,186,0,162,
+57,27,170,143,116,117,45,117,82,17,154,46,183,48,170,90,88,25,60,182,68,145,207,193,244,2,194,76,145,218,18,119,
+154,225,133,35,106,57,194,10,136,133,122,67,210,253,235,44,163,178,68,160,64,37,149,252,178,8,92,182,16,49,178,8,
+138,5,129,218,140,4,85,146,20,9,127,85,190,32,110,229,153,23,79,169,243,56,247,165,28,182,159,31,72,102,192,128,
+131,124,153,140,85,73,65,130,121,76,236,173,32,236,27,165,225,210,165,167,147,136,104,75,134,22,120,37,61,148,0,147,
+190,81,29,77,79,251,159,151,243,168,67,188,39,152,207,167,241,56,64,147,155,127,207,137,216,1,26,184,18,75,154,92,
+233,249,162,152,164,89,252,51,151,34,214,243,130,232,28,81,57,18,186,168,200,234,148,106,24,176,209,108,115,142,130,232,
+158,59,126,166,32,131,82,19,33,245,247,253,199,79,159,137,47,232,17,202,224,247,213,191,127,250,248,129,166,13,18,21,
+159,45,61,153,209,138,184,205,77,57,23,167,7,80,239,224,42,32,5,229,44,42,198,19,239,116,147,150,99,83,6,4,
+134,5,154,188,201,188,181,67,148,6,203,180,58,237,201,98,232,193,17,82,196,231,73,48,221,87,207,71,68,47,62,241,
+15,230,12,96,7,168,193,252,175,51,78,73,90,239,80,155,123,3,250,143,90,124,76,127,104,108,93,123,56,97,80,4,
+229,136,50,31,235,232,117,43,178,125,63,243,211,139,46,237,109,70,162,36,196,198,18,100,188,204,55,64,129,54,252,136,
+33,135,144,232,84,96,232,193,141,41,176,58,213,13,26,81,147,138,51,28,151,0,65,220,236,123,154,182,151,88,236,21,
+207,6,63,26,100,81,200,82,223,72,113,186,125,174,162,49,242,44,205,94,211,244,5,43,111,100,46,155,127,253,230,120,
+208,127,18,244,207,78,110,246,86,15,54,99,98,211,196,212,39,254,56,157,166,89,183,171,244,19,173,135,232,163,254,139,
+41,41,57,229,138,25,21,170,226,230,49,145,174,146,183,126,130,246,196,56,40,26,176,10,160,71,65,43,166,119,137,209,
+66,10,210,229,207,232,13,125,60,35,65,134,150,111,190,40,164,90,58,13,165,143,81,48,190,96,5,252,7,94,177,92,
+184,245,21,132,137,171,44,77,72,123,160,65,118,58,126,29,177,164,95,94,70,106,118,13,134,141,34,90,27,40,108,232,
+202,90,56,17,206,181,60,110,54,172,82,145,101,115,228,189,179,95,242,10,154,215,195,135,122,89,178,101,131,191,27,214,
+44,128,86,163,0,21,77,111,106,152,54,55,18,245,14,146,96,183,28,131,8,29,118,11,12,100,208,217,152,98,42,162,
+16,227,137,242,28,153,195,84,150,181,176,106,107,161,78,68,207,211,15,169,30,248,62,129,115,68,98,19,65,27,109,104,
+122,102,81,206,103,42,242,53,17,4,210,38,41,218,72,34,222,16,95,125,166,165,8,206,131,56,241,89,80,54,221,88,
+210,100,99,228,149,176,184,82,164,190,144,108,111,175,38,150,160,223,55,156,206,65,34,26,104,3,139,180,104,47,54,15,
+189,231,218,2,98,239,30,22,87,23,42,89,59,21,155,197,121,68,210,100,158,78,73,156,52,223,29,92,118,32,142,40,
+78,114,22,159,19,141,172,198,91,170,130,251,182,86,216,100,167,54,238,178,108,70,56,75,44,63,97,73,76,176,114,213,
+213,44,178,249,161,133,193,218,244,195,106,80,76,66,142,88,97,56,174,219,193,237,5,13,63,22,228,135,48,10,45,252,
+147,136,251,218,98,82,67,78,24,29,60,91,94,102,104,38,130,201,86,12,250,235,221,47,173,46,196,187,238,131,33,116,
+205,110,216,36,59,200,47,24,149,80,160,13,225,216,122,65,148,55,114,208,173,195,175,58,95,133,107,68,121,62,18,156,
+67,29,37,57,41,231,117,72,217,238,152,143,179,40,18,51,100,24,159,157,69,25,102,12,214,195,243,39,157,33,101,149,
+161,8,46,34,197,164,203,191,87,19,39,139,136,89,213,31,146,244,74,148,73,94,45,153,127,185,134,52,127,41,90,25,
+64,238,83,81,219,174,208,117,228,192,150,249,162,23,128,162,138,230,233,120,178,47,242,239,217,52,37,214,85,217,42,72,
+11,221,2,87,236,173,1,212,146,246,227,63,107,139,155,180,233,62,111,39,54,142,247,147,30,196,46,70,195,230,13,179,
+40,22,198,218,189,141,60,161,61,35,195,184,173,224,77,84,74,89,135,48,47,238,148,24,11,177,224,35,137,0,157,207,
+36,138,9,39,185,10,104,79,34,130,136,40,100,166,193,220,9,45,82,1,102,37,254,58,136,208,64,92,82,44,205,234,
+154,116,167,72,207,207,167,209,43,90,27,47,14,93,186,147,8,29,101,27,175,135,241,208,58,143,52,7,173,172,58,73,
+232,93,3,241,174,125,82,56,49,167,56,180,37,144,145,139,3,35,63,164,214,168,145,251,242,164,49,195,161,67,120,207,
+91,207,125,236,51,62,227,221,190,169,189,234,182,8,210,111,49,104,182,96,179,220,223,98,220,123,251,242,227,135,79,165,
+126,89,170,202,68,246,15,96,223,86,215,135,27,219,27,106,201,255,94,197,97,49,57,220,120,180,65,98,32,154,59,220,
+120,178,161,50,42,177,181,177,121,84,22,223,218,89,95,126,119,125,249,173,225,215,118,32,227,217,218,187,163,131,142,208,
+51,163,176,54,103,180,83,54,176,245,184,106,1,207,104,98,136,46,89,242,12,15,55,222,111,237,169,225,229,206,251,199,
+252,239,54,33,216,132,202,149,125,24,138,223,57,24,199,217,152,96,109,124,45,19,26,235,137,101,244,103,128,6,215,127,
+223,187,253,243,176,234,141,120,54,111,38,250,43,7,184,173,182,47,183,30,203,168,172,97,63,86,91,143,254,244,228,253,
+214,54,254,238,190,199,207,203,254,118,213,22,11,212,78,67,91,67,181,61,221,242,159,168,93,127,235,221,214,19,154,234,
+180,79,143,138,94,189,163,111,91,143,166,125,122,196,171,119,187,248,72,15,120,241,179,219,47,213,219,187,220,165,101,243,
+169,208,99,127,119,178,203,125,18,193,72,66,167,187,225,80,13,223,109,81,243,219,252,56,237,63,82,195,65,127,167,255,
+132,254,183,243,115,53,80,209,1,115,123,23,119,234,187,184,103,237,226,158,181,139,166,194,19,174,240,164,172,96,149,223,
+115,135,191,75,251,60,228,63,3,250,75,179,222,157,224,207,19,252,59,208,191,6,252,243,9,151,124,194,5,173,101,157,
+68,64,82,123,158,3,181,247,238,9,47,223,110,95,47,198,124,186,200,235,107,191,123,185,181,243,158,214,108,56,33,188,
+40,219,59,155,146,108,224,20,125,140,133,221,241,119,159,15,233,1,255,31,240,255,176,146,195,241,128,118,100,251,113,223,
+223,237,15,251,91,253,109,250,53,120,212,31,250,91,59,125,127,56,236,239,248,3,170,210,223,83,186,230,80,237,208,118,
+239,168,61,126,222,242,247,20,1,19,61,111,19,8,236,6,143,212,35,180,171,104,151,119,212,128,155,222,218,245,119,182,
+169,189,33,205,167,191,29,184,35,208,191,172,173,43,178,150,77,167,117,192,20,232,255,88,143,119,0,172,58,194,61,154,
+236,93,238,201,74,141,133,232,221,141,95,246,82,82,237,233,142,178,118,133,116,73,103,24,180,107,91,111,118,3,2,59,
+89,59,90,173,225,159,172,223,180,72,195,201,14,134,66,219,198,227,236,239,190,31,98,133,223,60,145,113,253,28,204,221,
+13,220,38,104,38,92,219,153,60,33,52,81,132,110,180,94,195,73,255,201,116,171,255,216,134,230,44,157,79,163,162,190,
+249,195,161,94,110,252,239,81,255,17,173,54,111,32,225,219,54,97,220,110,78,143,187,132,28,59,125,218,171,113,95,86,
+186,207,251,215,231,253,123,73,67,165,253,81,4,27,219,248,103,215,110,79,61,178,71,176,152,141,70,209,116,234,12,1,
+16,64,255,191,220,218,122,191,245,168,122,222,86,79,46,247,48,113,252,97,140,38,232,20,18,171,38,105,13,48,65,28,
+167,79,8,141,159,168,71,151,91,3,123,117,213,176,190,218,46,213,160,253,24,254,137,218,222,187,228,205,212,35,29,165,
+169,139,74,59,106,235,73,13,240,183,24,120,183,30,189,25,14,254,52,124,179,215,64,139,29,90,162,93,183,179,150,86,
+6,130,2,67,106,229,82,227,232,189,210,65,20,211,31,246,36,176,148,158,199,63,131,97,111,61,54,2,251,161,234,92,
+6,153,215,239,199,201,197,176,219,17,71,195,65,126,121,110,136,205,131,27,212,89,85,36,167,124,1,83,221,139,148,32,
+154,209,135,32,150,72,218,89,60,157,30,110,36,196,216,55,72,16,204,210,139,8,21,184,171,149,121,211,215,45,15,203,
+23,240,136,143,131,249,225,6,59,84,156,215,112,1,148,239,131,44,14,250,147,56,12,35,122,7,185,111,227,232,193,13,
+75,2,199,152,222,201,234,96,147,70,126,84,250,46,126,252,248,3,187,129,143,143,55,175,72,208,203,190,132,25,77,243,
+203,100,73,114,97,177,25,67,60,17,128,134,163,247,120,19,102,255,228,75,150,166,179,47,0,143,47,69,28,46,185,20,
+126,73,17,56,231,213,51,66,200,47,231,203,217,151,232,58,202,198,164,152,125,201,22,201,151,28,222,244,47,87,193,244,
+66,90,214,128,42,245,72,156,11,191,0,34,190,228,197,34,92,126,129,131,33,225,114,120,89,181,253,229,44,29,47,242,
+47,144,11,191,140,22,241,52,228,50,132,174,157,147,210,207,204,92,251,173,222,214,73,181,167,123,102,243,230,36,109,178,
+85,241,112,99,18,99,53,151,83,218,134,126,127,188,255,224,70,219,85,86,88,57,128,134,231,241,34,137,236,231,29,95,
+157,136,19,198,152,99,176,172,164,249,144,74,112,60,192,66,176,192,208,57,233,30,111,157,72,199,61,99,169,233,98,241,
+169,231,35,203,9,197,222,55,254,218,19,181,160,101,132,40,69,32,133,175,171,218,88,205,72,235,13,147,226,247,174,225,
+217,163,118,140,249,168,199,190,194,242,227,51,5,247,139,218,55,46,193,242,3,9,240,244,87,29,41,248,197,58,164,97,
+231,98,236,235,138,143,25,1,32,57,205,95,205,227,49,9,189,17,194,24,192,18,162,140,148,17,210,186,216,62,254,50,
+205,34,127,98,249,100,198,139,81,228,213,204,60,208,134,42,215,40,172,209,19,118,190,210,0,116,68,5,139,228,36,145,
+139,222,109,203,220,147,82,167,56,61,8,227,75,179,108,232,198,89,174,34,11,18,90,38,104,129,216,91,44,71,199,122,
+7,47,90,135,221,223,81,80,120,8,143,192,134,81,131,71,167,182,66,59,141,161,37,104,209,252,153,132,81,236,19,153,
+122,104,235,108,158,237,166,173,44,127,234,223,164,252,38,233,211,240,220,90,159,28,59,167,81,16,99,215,85,194,134,15,
+248,152,217,5,160,77,75,122,234,177,58,224,161,149,91,41,187,245,244,150,202,195,178,178,1,6,30,92,159,38,211,135,
+155,166,13,42,26,37,42,152,104,216,134,202,53,50,35,130,186,107,44,93,142,97,230,246,125,115,81,242,121,150,5,75,
+31,110,64,239,70,123,113,247,101,88,171,158,170,156,164,14,176,243,122,122,49,233,225,218,97,218,177,182,118,165,113,134,
+137,245,162,40,196,162,46,142,74,142,130,17,139,204,165,105,249,244,96,196,165,216,52,220,103,237,171,143,186,32,227,241,
+74,147,224,57,130,100,162,16,239,220,69,143,121,18,151,212,189,180,114,116,90,141,169,25,184,17,231,69,154,45,125,245,
+28,24,77,252,166,152,16,97,213,86,35,117,150,34,58,138,209,129,148,84,250,22,101,196,130,166,243,92,37,244,101,68,
+4,149,10,5,96,21,244,228,219,10,34,80,151,227,27,56,128,42,71,196,213,146,173,191,42,70,236,3,171,159,132,106,
+196,113,22,185,121,103,34,79,212,50,42,44,100,150,214,189,137,193,103,216,115,146,202,209,137,49,122,120,7,50,194,177,
+46,120,56,80,219,67,126,122,248,176,110,73,176,233,82,87,37,198,74,203,174,58,152,94,12,24,183,83,169,174,76,187,
+197,183,150,96,163,203,81,147,142,127,78,228,251,83,203,224,71,244,30,35,237,221,50,141,237,45,153,199,145,153,81,191,
+127,251,60,116,163,165,87,19,191,123,234,225,195,164,251,27,167,103,141,201,153,30,26,196,12,105,103,255,128,40,16,24,
+6,76,20,7,67,72,159,109,129,236,61,63,197,191,167,240,184,157,22,233,41,135,47,160,3,107,83,11,216,113,61,97,
+101,61,174,132,216,151,158,192,73,25,182,66,210,133,189,112,218,210,49,224,56,144,218,210,105,182,172,210,51,173,81,119,
+235,75,138,78,52,112,192,174,191,6,58,238,215,215,134,216,238,125,140,202,51,191,60,110,142,16,109,192,230,45,179,13,
+3,194,125,16,215,130,232,178,101,40,162,145,218,16,198,83,120,120,232,48,199,54,63,173,70,16,170,221,83,36,39,145,
+152,172,99,97,188,242,67,87,220,159,198,139,145,75,96,142,89,209,202,143,159,19,195,9,23,227,136,61,70,19,126,127,
+6,128,132,227,40,97,151,94,178,207,111,196,138,188,175,68,226,96,167,93,208,147,207,3,243,173,211,97,99,81,141,138,
+124,210,102,208,134,133,8,100,17,195,154,6,36,134,245,212,101,48,93,208,224,9,209,35,199,100,173,169,158,77,162,131,
+44,228,218,36,121,88,175,39,244,211,22,92,226,81,41,67,73,115,165,80,93,138,66,196,134,209,185,166,198,118,99,151,
+76,39,49,164,150,143,51,98,174,33,10,96,176,230,187,33,232,38,214,241,229,15,175,95,183,91,192,42,160,210,235,246,
+202,124,131,70,90,4,244,230,3,209,107,54,21,51,177,237,244,44,219,98,1,147,147,27,167,54,113,226,212,172,232,180,
+158,68,61,29,82,137,3,82,174,152,99,166,89,18,39,231,224,136,252,242,49,94,6,103,36,124,39,169,102,148,209,101,
+196,69,202,128,183,211,223,167,41,132,64,52,182,210,44,133,193,224,153,58,237,41,235,197,234,84,156,177,167,79,137,29,
+86,30,164,197,200,140,24,33,82,213,64,139,244,29,66,100,35,252,212,145,43,157,40,233,255,254,5,27,36,181,11,129,
+26,4,189,236,244,36,44,161,147,44,102,81,22,143,233,247,140,16,106,98,62,19,232,173,212,255,249,223,60,26,4,103,
+121,86,92,27,7,148,112,208,128,54,132,118,125,97,221,16,239,121,129,169,238,52,58,211,33,117,167,150,203,165,152,85,
+142,8,215,241,53,141,25,171,76,55,61,67,129,240,222,233,83,119,9,208,190,106,10,154,34,170,33,10,172,146,217,158,
+182,116,199,126,118,200,252,188,216,6,149,133,255,117,197,223,130,209,48,233,116,138,12,172,232,92,207,132,16,182,118,145,
+193,39,171,39,80,134,89,172,11,149,1,204,221,38,27,183,196,175,56,72,60,154,94,184,232,75,187,153,2,167,216,36,
+227,25,193,116,213,138,119,166,12,130,113,28,252,107,116,141,255,156,110,175,9,66,70,18,226,71,219,241,12,94,200,43,
+29,66,128,47,165,208,200,118,113,121,127,139,56,88,170,122,68,34,87,14,245,73,102,248,30,229,99,163,164,25,154,211,
+58,68,119,76,174,2,54,10,194,115,82,164,17,160,202,240,109,100,119,1,24,14,21,100,224,53,90,152,12,186,125,37,
+180,236,104,8,233,228,98,67,228,72,204,22,210,226,200,143,195,22,33,82,150,197,124,96,154,137,215,246,236,224,193,111,
+108,30,227,4,214,161,92,87,38,199,29,54,99,18,6,111,237,244,140,121,99,116,14,227,6,15,189,20,78,107,148,213,
+13,102,42,229,86,240,221,206,193,220,76,42,154,205,139,37,150,203,8,170,12,243,36,196,134,161,194,24,32,198,170,95,
+127,249,79,151,196,254,250,203,127,249,7,155,243,163,78,27,98,48,125,165,229,111,168,131,244,82,3,125,207,56,112,52,
+250,155,80,90,19,59,107,130,106,91,17,47,20,125,171,162,140,61,165,35,123,203,87,40,2,194,142,112,248,159,34,90,
+49,46,35,239,222,131,14,18,149,226,32,176,1,211,127,29,177,220,210,23,19,77,237,221,182,157,200,215,149,230,127,116,
+16,155,197,12,211,162,132,126,68,90,156,179,161,135,144,224,218,175,148,255,88,3,250,181,11,232,167,234,97,3,8,91,
+213,39,241,19,219,234,147,97,108,34,156,153,121,202,164,140,254,87,114,39,17,233,97,34,128,214,117,109,180,174,14,131,
+147,152,34,188,107,45,77,217,112,99,107,62,119,81,43,132,244,140,119,54,154,200,43,150,17,175,243,2,50,214,120,145,
+177,147,87,168,178,24,226,193,138,114,63,129,193,41,88,34,198,52,103,193,10,235,149,203,122,1,232,191,139,147,56,159,
+148,250,20,9,199,2,54,226,156,235,176,153,190,83,226,74,154,193,131,71,248,178,90,59,30,86,176,168,6,49,92,96,
+158,230,119,43,210,253,73,230,1,136,234,23,167,134,5,138,218,133,62,12,114,154,206,46,110,239,8,254,83,48,152,78,
+79,7,82,123,248,229,67,48,165,217,118,72,230,118,52,129,156,197,91,52,207,230,251,170,159,96,60,190,189,35,224,42,
+83,145,66,207,173,10,162,102,193,183,20,101,19,19,252,148,16,74,212,44,29,44,139,83,159,56,225,192,107,142,115,57,
+60,127,158,186,72,91,102,72,212,96,183,212,213,239,173,99,41,128,141,124,62,141,33,142,230,145,54,50,85,146,170,203,
+229,198,144,82,39,195,35,222,159,95,127,249,159,185,69,131,242,131,77,250,114,16,148,132,191,32,5,119,67,77,178,232,
+236,112,227,27,227,111,220,56,250,56,143,18,94,242,131,205,64,83,199,7,55,96,222,192,60,25,64,109,180,95,61,172,
+143,137,90,34,14,181,60,87,37,67,106,176,35,218,21,113,156,189,35,89,198,99,83,204,148,158,12,195,4,139,46,35,
+123,188,146,34,172,225,209,246,64,104,147,206,153,99,136,153,174,69,248,206,163,243,13,28,65,34,138,4,106,52,119,153,
+210,59,14,67,133,189,131,5,248,202,168,226,181,238,163,233,254,232,96,4,110,174,17,115,82,33,38,177,17,17,216,180,
+36,14,230,84,27,206,120,67,87,61,53,252,15,108,193,112,192,95,127,249,15,101,191,103,145,5,60,154,249,5,85,250,
+64,127,57,102,10,29,187,220,165,140,243,233,182,48,89,254,170,123,57,149,161,22,19,62,169,131,144,53,193,145,219,101,
+35,61,106,71,60,10,178,181,210,14,113,5,253,133,253,3,251,80,127,174,12,95,223,226,168,73,57,105,161,205,143,132,
+116,213,66,192,232,168,167,239,188,95,253,78,56,200,186,189,113,5,22,96,196,188,38,178,160,45,22,90,98,18,85,102,
+65,118,33,138,89,57,178,14,194,45,124,245,199,36,76,159,49,124,190,167,50,66,236,44,51,152,145,60,12,254,180,225,
+252,87,99,17,33,7,199,238,220,170,222,52,181,23,218,220,64,157,79,17,54,215,68,59,134,179,143,52,163,119,175,95,
+113,176,17,237,239,111,64,171,49,14,237,53,4,238,98,82,238,246,121,22,135,253,130,132,167,41,141,182,79,123,190,152,
+37,249,254,214,246,96,126,173,180,81,26,211,90,230,171,222,214,246,252,186,139,85,230,22,110,135,49,187,195,139,104,169,
+85,116,99,255,182,61,91,61,54,212,118,87,48,32,153,137,217,101,81,128,205,189,221,213,251,24,130,233,186,66,84,0,
+193,136,134,235,164,25,77,49,158,78,193,84,199,233,44,114,22,173,218,112,75,190,212,170,235,170,30,231,209,208,219,63,
+233,79,107,213,118,87,93,183,203,91,58,113,231,39,80,92,86,224,100,161,115,223,58,215,170,227,107,16,140,100,19,34,
+191,243,85,74,170,168,156,77,253,175,77,50,212,123,78,229,203,195,63,108,122,38,169,44,108,26,97,66,42,14,46,96,
+171,82,69,169,48,9,134,6,75,32,104,200,252,160,229,116,154,22,144,203,80,193,163,35,21,202,185,162,255,134,246,73,
+66,23,78,199,52,60,28,68,151,204,65,211,205,219,14,89,156,214,72,78,62,210,179,225,177,91,58,82,43,149,124,90,
+164,243,125,20,17,241,205,237,19,2,250,106,126,253,84,28,181,84,172,52,200,210,144,251,106,216,83,79,186,244,157,214,
+234,186,180,204,60,157,7,97,72,148,163,143,134,7,229,175,81,74,99,156,209,139,51,66,193,62,252,124,251,79,168,101,
+56,100,251,186,121,250,93,110,199,122,181,13,230,27,179,221,199,225,201,170,69,135,35,188,169,105,220,117,205,150,71,124,
+116,168,182,135,204,79,162,89,83,141,39,54,216,80,219,169,220,105,77,227,91,175,229,173,92,88,115,96,145,94,77,203,
+13,145,29,176,61,96,238,46,208,10,111,24,157,210,244,206,63,126,171,62,192,50,223,246,90,161,111,238,80,238,87,8,
+116,12,4,119,153,18,73,216,59,228,97,38,24,84,61,186,140,178,37,123,90,112,188,192,80,130,151,211,152,106,136,78,
+48,158,164,105,30,177,190,100,164,95,144,55,6,124,214,94,111,37,191,87,23,154,11,48,167,4,214,109,168,130,170,226,
+0,209,225,198,192,133,18,156,5,116,217,197,85,227,183,49,184,30,149,214,84,151,112,132,149,207,202,230,100,15,110,226,
+86,162,33,50,88,72,108,243,143,115,98,112,47,131,92,4,192,81,233,95,110,248,207,238,152,239,168,102,32,206,242,181,
+46,188,225,142,171,129,186,67,102,219,148,11,96,113,5,86,12,81,176,142,134,94,220,93,237,15,6,107,199,203,46,115,
+16,89,135,105,214,89,81,115,86,65,30,135,209,111,208,46,152,163,136,186,117,171,78,33,69,54,142,94,135,113,81,41,
+19,237,160,43,154,41,145,27,146,136,25,74,1,144,164,231,146,160,167,225,186,29,4,53,233,175,159,254,170,211,217,121,
+48,213,132,150,158,0,36,19,38,179,154,177,151,190,84,145,17,52,216,141,26,22,182,145,43,52,149,6,195,124,49,35,
+209,112,201,86,186,77,27,102,219,28,161,142,24,168,151,190,110,131,114,101,4,19,167,217,144,16,222,72,60,134,45,31,
+112,217,134,104,80,22,180,4,3,109,61,176,151,175,52,91,75,43,93,87,8,40,173,236,13,211,197,118,201,130,155,251,
+112,39,84,77,38,53,83,103,79,13,7,98,153,93,183,7,179,96,58,109,44,59,191,212,32,214,148,235,115,189,253,220,
+79,5,0,14,85,2,156,42,183,63,3,188,142,201,240,86,186,48,221,30,24,5,50,158,157,215,212,199,128,132,139,237,
+129,146,83,133,124,162,253,193,141,24,213,143,39,39,108,76,31,62,233,138,53,20,238,196,182,143,244,98,125,168,0,181,
+237,208,25,109,159,194,146,62,225,168,134,223,70,227,100,107,196,168,106,140,68,150,81,181,50,20,53,117,9,216,85,180,
+255,121,5,81,77,91,173,214,137,199,214,184,238,221,162,161,145,124,226,238,99,2,77,124,157,95,174,131,72,213,14,192,
+169,178,3,211,144,181,213,197,32,57,44,183,154,254,8,55,88,191,215,21,233,210,168,255,154,153,170,208,174,73,144,51,
+195,197,105,10,38,39,196,93,241,135,143,104,32,212,32,32,197,25,132,12,7,0,244,33,14,109,179,74,192,156,233,91,
+122,193,146,56,71,29,165,218,86,34,134,16,38,126,167,14,85,208,49,208,13,162,240,252,45,245,139,243,134,117,34,96,
+125,176,245,131,207,108,229,84,231,41,178,201,128,254,50,38,105,95,38,105,56,150,5,169,179,142,32,180,32,57,167,18,
+169,169,132,249,121,174,21,105,126,18,212,32,165,131,232,115,74,210,142,88,102,168,154,38,68,101,110,3,167,145,141,163,
+207,17,233,91,188,68,145,12,27,1,1,1,34,132,104,186,42,24,33,140,68,214,14,150,249,239,248,80,109,64,170,39,
+45,197,175,191,252,231,91,117,21,36,44,240,100,139,68,237,170,139,25,82,231,228,115,104,208,190,122,203,9,120,36,150,
+224,137,255,235,47,255,37,96,80,243,120,232,97,178,28,50,171,152,186,61,76,42,51,243,217,137,217,153,217,150,43,80,
+151,25,103,37,128,208,57,211,74,203,179,106,202,78,51,32,170,172,11,55,14,40,187,84,216,112,50,222,52,154,49,137,
+193,76,192,74,150,102,8,233,104,29,51,211,88,123,167,96,45,94,34,147,22,194,171,20,172,154,29,110,45,74,223,97,
+120,33,20,55,193,70,152,182,100,153,129,199,44,206,113,30,38,212,75,121,228,124,124,142,7,254,2,108,6,12,27,93,
+184,238,238,89,39,148,183,154,97,207,210,108,86,146,158,252,66,96,23,15,71,7,113,50,39,40,195,90,30,110,0,6,
+55,20,105,90,178,135,135,27,187,3,226,1,156,104,102,146,78,195,40,59,220,120,191,212,8,150,255,250,203,255,114,153,
+2,75,83,210,68,176,40,210,113,10,72,45,168,217,244,236,140,56,73,244,143,69,76,104,120,212,190,100,118,67,159,104,
+127,42,218,151,139,249,27,41,144,108,31,152,189,30,152,222,29,4,238,51,159,82,34,162,129,40,41,2,22,162,33,156,
+88,10,71,99,35,125,110,9,25,177,242,40,202,5,231,52,73,67,169,50,233,130,218,26,168,127,44,162,92,78,116,179,
+124,199,4,205,98,0,14,105,171,142,138,52,168,219,91,253,169,65,221,172,15,14,117,163,9,76,45,182,251,117,134,13,
+9,242,105,119,119,19,19,118,53,56,142,221,161,162,62,71,198,152,83,175,13,151,161,25,160,10,72,255,8,50,9,73,
+163,37,227,172,30,10,166,197,168,100,68,108,64,244,21,131,198,89,156,209,136,92,119,130,248,111,216,110,51,91,239,88,
+132,237,175,213,175,239,68,136,17,141,48,158,165,91,98,0,218,218,7,230,195,160,115,188,221,131,121,1,238,193,19,38,
+80,156,41,166,101,245,174,72,171,121,164,255,168,135,106,175,43,126,156,182,182,175,77,132,40,27,54,160,14,109,33,63,
+6,34,180,46,241,122,136,215,156,123,167,175,46,161,132,111,249,187,109,237,204,9,191,139,92,91,169,242,90,180,227,165,
+157,140,135,255,236,171,227,107,82,179,168,35,239,146,254,189,60,41,3,60,94,164,41,226,195,219,67,27,196,195,186,198,
+176,181,14,140,122,226,128,60,106,26,208,104,78,18,215,76,163,11,91,23,233,159,242,34,254,65,92,99,218,143,6,136,
+93,235,70,251,39,60,104,146,235,77,112,12,8,228,75,184,216,41,203,177,26,61,86,166,155,211,223,236,9,124,39,48,
+219,240,126,2,150,109,7,40,152,156,188,211,252,239,183,123,55,95,174,113,180,106,52,169,247,86,190,102,175,14,194,5,
+62,64,50,201,216,87,148,72,210,56,132,240,255,203,29,127,164,122,115,60,36,206,138,106,143,29,219,245,47,207,77,65,
+222,194,218,81,141,61,194,153,225,112,189,146,226,54,217,67,46,132,136,9,16,145,33,120,146,42,68,18,64,178,243,52,
+173,90,161,15,103,7,118,233,255,132,173,66,31,46,69,128,129,61,81,93,111,129,95,110,168,235,33,253,125,66,15,203,
+45,240,127,224,31,137,0,203,161,245,195,156,40,209,236,44,236,226,100,12,103,8,16,11,211,210,148,37,210,176,163,67,
+145,127,119,176,137,18,119,136,35,36,126,46,121,52,66,46,56,178,153,159,120,184,115,29,91,54,63,30,156,172,122,248,
+187,117,178,42,27,228,105,183,158,124,177,85,142,250,233,23,28,102,108,51,102,212,123,181,143,142,233,17,200,249,49,61,
+12,62,68,182,107,250,119,122,220,188,125,210,180,47,157,109,77,195,137,218,96,255,134,238,79,86,87,181,243,93,126,60,
+18,252,150,93,244,138,74,242,53,187,240,224,6,228,115,197,123,49,132,20,132,15,253,32,25,79,82,26,231,44,14,195,
+41,75,249,197,170,101,95,228,248,206,111,243,50,19,192,191,88,26,237,141,157,99,173,118,136,27,43,231,75,83,167,6,
+25,124,218,74,83,39,35,215,167,84,179,20,181,134,96,253,243,30,79,206,218,50,112,157,150,166,119,77,181,179,186,152,
+237,4,157,252,83,46,70,90,181,31,145,22,5,178,200,89,58,157,18,221,65,150,153,197,249,68,232,137,109,244,36,96,
+192,98,109,220,101,141,133,169,117,85,77,208,10,238,225,217,247,103,49,193,73,162,242,236,124,212,179,129,150,160,210,67,
+7,199,241,9,175,5,56,187,255,104,245,59,93,40,31,118,217,53,104,22,67,74,98,218,241,122,51,238,87,120,225,202,
+99,186,205,224,89,249,210,16,55,171,247,150,180,105,71,37,124,149,156,217,114,52,136,117,103,73,253,71,248,85,4,231,
+200,132,117,25,117,127,131,53,109,173,61,36,44,7,189,181,231,128,171,24,218,18,215,188,86,212,173,106,21,60,214,163,
+53,48,194,150,40,13,26,189,101,16,109,110,130,229,29,156,164,146,227,212,11,138,34,147,8,237,92,194,181,115,132,230,
+55,21,236,116,206,7,157,184,160,128,96,210,56,196,66,114,7,181,182,90,119,120,37,77,202,83,43,206,252,155,90,49,
+143,131,32,109,117,187,93,183,37,146,80,166,119,70,155,204,146,242,113,231,19,103,140,128,205,214,2,22,28,0,236,32,
+107,81,204,161,200,35,19,41,210,234,131,180,195,71,36,38,163,18,53,78,122,13,58,143,52,92,101,58,147,103,24,2,
+233,200,58,205,45,58,97,122,25,200,43,224,28,242,10,115,202,156,73,154,23,50,50,39,121,25,135,23,32,133,23,210,
+128,97,6,17,132,68,82,86,101,64,102,94,208,199,87,199,220,248,120,154,46,66,198,231,178,63,126,197,178,82,167,123,
+114,2,177,251,164,219,28,250,177,132,101,253,44,161,99,167,127,252,252,242,193,141,157,18,68,226,242,58,125,6,185,135,
+200,210,37,166,10,246,124,6,163,220,115,210,148,172,78,79,78,190,82,138,102,131,54,144,75,139,181,236,43,255,28,96,
+111,58,59,255,247,127,236,32,76,162,190,135,61,101,199,44,129,55,212,27,224,72,74,52,177,189,101,26,32,181,21,213,
+162,105,58,71,202,224,78,91,53,4,100,114,173,189,221,245,213,254,21,194,164,51,85,166,253,77,73,105,178,125,132,16,
+145,17,131,92,66,32,67,229,182,217,108,7,4,38,18,83,158,27,235,152,228,201,128,160,239,248,56,87,136,216,24,28,
+176,197,20,240,106,150,34,62,53,202,37,62,14,111,72,190,144,218,39,146,36,90,50,255,181,201,108,212,237,143,38,103,
+178,14,99,64,166,224,181,227,225,115,108,212,13,31,123,195,152,158,147,190,167,43,34,151,55,53,35,186,55,115,40,22,
+121,228,35,68,43,28,254,68,9,209,190,207,211,40,87,35,4,9,118,16,51,35,201,9,113,230,135,197,102,168,6,102,
+244,232,115,205,224,205,113,188,52,177,178,5,242,232,15,194,105,25,212,114,9,242,94,28,33,202,136,182,184,160,31,225,
+17,66,140,236,225,132,242,49,228,146,127,162,30,203,146,47,117,2,240,171,214,133,210,53,120,154,141,42,213,14,251,234,
+13,242,161,237,34,123,116,138,212,132,152,233,143,113,255,187,24,137,116,22,115,105,104,51,156,254,118,209,77,83,37,201,
+162,211,144,54,214,69,235,57,171,243,224,134,137,171,176,128,227,11,214,217,53,179,40,232,227,197,170,156,153,156,76,164,
+135,26,209,182,199,221,130,70,224,19,37,245,100,186,245,18,8,10,2,140,115,218,248,129,240,191,86,217,98,37,231,149,
+62,214,82,109,247,128,11,210,164,62,164,72,224,85,210,77,218,45,146,198,98,147,94,10,171,157,68,87,37,144,138,53,
+75,7,124,231,190,57,20,93,210,158,242,12,155,53,236,42,157,208,190,210,134,12,161,195,121,20,37,124,8,79,14,217,
+16,149,232,171,242,3,135,137,32,99,161,57,121,93,145,187,182,78,188,170,151,103,54,115,208,156,170,26,132,132,78,215,
+2,60,157,242,213,16,232,11,81,112,232,102,186,29,179,112,203,8,199,109,77,86,181,168,40,150,47,37,251,185,17,197,
+104,169,103,200,232,228,109,250,55,187,171,205,115,179,233,253,78,153,83,26,199,242,117,45,73,52,87,41,10,200,29,174,
+163,234,216,86,207,225,118,87,38,110,160,202,35,254,87,255,223,190,65,95,135,155,229,9,107,157,96,252,47,121,159,211,
+139,35,226,195,112,154,205,191,30,7,253,159,135,253,71,39,55,195,221,213,131,77,57,103,63,198,2,140,229,156,49,78,
+214,89,167,201,45,112,187,177,79,233,89,76,212,108,158,252,66,114,174,14,49,227,78,9,141,207,214,138,141,132,110,14,
+88,10,2,206,107,178,143,213,56,39,179,196,49,174,103,74,34,179,245,94,136,214,160,13,192,250,154,3,23,226,125,101,
+232,10,66,81,228,56,47,92,223,2,20,146,115,145,95,18,144,139,3,103,56,48,244,198,47,33,194,26,5,155,158,121,
+151,121,52,31,82,233,119,162,233,52,103,214,42,172,33,46,114,194,21,245,42,206,53,12,235,84,144,250,151,100,6,20,
+175,79,243,14,7,30,128,51,97,122,42,178,165,206,245,42,83,168,77,247,109,161,111,126,128,59,9,5,249,96,8,44,
+227,146,127,145,231,3,63,196,252,54,111,245,2,183,69,92,28,85,195,182,172,247,165,60,93,238,244,254,109,59,173,241,
+171,145,139,182,109,211,101,175,172,237,228,133,9,146,37,81,166,44,242,21,135,136,55,215,169,71,140,17,237,107,221,72,
+223,65,145,206,151,86,75,114,209,197,79,229,111,108,58,160,64,174,209,16,64,72,34,97,138,229,122,55,67,63,218,93,
+51,88,172,154,111,6,253,213,124,49,223,155,113,184,118,47,251,245,111,245,195,152,213,173,59,87,28,173,199,78,213,102,
+113,14,23,177,155,178,232,240,54,145,77,163,167,33,149,47,109,112,102,168,53,111,220,184,123,0,30,182,61,157,86,188,
+150,128,149,218,156,198,71,223,79,23,231,134,217,232,245,39,112,6,131,202,18,184,169,89,218,153,47,166,57,164,132,233,
+2,187,67,181,80,243,223,83,93,77,164,3,130,11,118,166,150,221,246,63,65,94,208,87,147,112,176,153,184,140,210,153,
+174,82,107,170,246,85,166,165,49,23,30,117,6,17,89,113,93,115,51,157,214,0,37,168,121,204,36,54,169,253,54,149,
+205,111,0,65,135,58,39,49,226,215,178,243,168,56,220,248,219,136,22,249,2,64,192,54,62,106,33,202,178,40,219,168,
+144,170,76,243,71,224,63,91,150,194,92,208,38,18,173,223,205,159,28,52,105,195,204,63,74,202,2,234,37,5,14,86,
+253,34,153,115,34,36,116,62,97,12,202,16,143,76,136,16,101,190,250,4,23,19,213,203,105,45,25,135,137,10,157,69,
+251,58,251,129,32,221,116,169,174,130,37,103,188,69,251,37,202,10,26,19,242,243,241,182,73,170,3,29,216,7,56,174,
+17,138,22,68,21,100,52,198,136,100,174,36,218,13,232,42,200,198,199,160,217,158,89,114,113,15,22,68,48,103,30,85,
+59,146,58,146,34,36,192,141,219,8,41,168,144,238,144,54,109,190,212,11,108,176,245,174,138,66,88,184,34,30,171,138,
+182,173,224,156,208,181,204,86,211,210,164,9,93,145,44,144,125,172,23,9,192,120,230,181,107,156,75,116,101,210,26,1,
+169,98,159,156,92,51,179,56,49,9,133,219,195,161,69,197,1,11,69,0,148,157,105,6,85,117,20,66,229,197,36,190,
+106,197,127,104,161,203,38,87,86,40,0,55,96,78,73,93,153,83,82,87,234,139,21,133,205,7,164,116,12,1,151,47,
+227,25,220,192,3,199,169,80,155,122,152,5,87,181,20,59,23,124,59,76,101,185,0,211,206,167,80,0,183,116,110,1,
+136,115,114,102,254,152,10,159,112,254,4,207,206,242,202,77,84,201,186,33,146,225,213,62,92,61,213,249,121,201,186,106,
+53,198,137,167,236,244,54,197,114,206,201,137,112,21,5,39,70,97,78,197,88,208,233,62,243,25,218,157,60,231,83,83,
+154,45,237,93,238,35,101,255,51,62,61,195,191,190,188,250,156,206,203,187,69,44,219,18,82,70,225,28,163,185,118,72,
+12,138,175,167,209,76,39,112,109,255,2,105,42,135,248,41,227,236,176,26,112,236,251,254,154,226,48,165,197,35,232,28,
+39,114,2,53,144,12,224,88,1,217,181,252,71,146,113,180,202,45,7,103,229,171,172,43,158,76,240,115,217,5,27,85,
+145,224,249,193,141,44,173,28,244,7,128,148,92,67,107,86,124,183,7,138,147,148,237,94,234,161,107,242,71,115,44,21,
+165,243,197,232,214,10,244,221,46,62,46,2,42,41,249,197,144,213,84,151,26,35,71,186,91,166,181,53,250,36,6,173,
+218,20,157,91,160,158,79,167,212,74,18,92,42,180,99,82,163,7,238,97,132,192,186,65,68,114,186,242,13,34,68,136,
+25,178,121,57,113,37,134,228,68,232,186,105,144,218,203,32,83,123,84,60,55,91,232,117,152,168,106,207,37,176,12,183,
+78,65,81,225,68,45,129,190,184,100,93,121,147,55,196,90,60,1,33,63,38,126,152,189,249,252,254,29,246,212,137,29,
+150,229,226,192,64,89,47,49,139,187,86,83,76,160,66,133,174,133,22,22,10,28,26,12,121,246,76,237,85,113,210,85,
+11,130,130,4,205,173,56,216,109,127,45,152,9,77,16,181,221,225,32,92,205,84,148,103,103,56,141,215,111,248,140,68,
+213,6,163,40,170,159,74,191,199,15,110,248,149,0,59,120,159,252,148,140,32,27,39,167,68,40,248,141,119,3,221,246,
+146,22,238,19,55,188,207,137,105,36,15,202,45,94,132,106,91,72,16,233,11,226,213,128,182,102,215,116,107,132,41,22,
+164,9,132,108,222,175,217,57,107,125,165,87,141,174,238,215,84,125,219,104,74,244,108,196,199,20,211,43,248,150,111,49,
+120,155,83,136,238,129,201,170,247,96,26,101,133,141,191,165,185,161,89,198,29,159,101,194,176,86,69,103,133,42,91,129,
+6,27,65,52,130,41,77,135,123,206,97,17,96,241,40,46,237,120,28,188,41,194,172,177,88,88,102,147,186,246,197,170,
+16,139,82,136,254,236,65,152,45,111,237,67,188,104,98,242,222,251,214,84,73,244,205,236,153,154,9,184,37,218,247,189,
+202,174,98,209,170,178,74,156,196,69,28,76,27,181,192,22,60,183,234,179,78,247,228,120,112,226,158,167,48,185,156,127,
+136,192,164,117,238,45,54,103,65,242,20,103,133,94,39,190,230,238,42,93,76,205,53,133,118,138,38,78,113,109,95,104,
+196,50,174,206,208,238,102,161,214,215,5,106,144,41,79,160,149,55,223,241,126,4,121,237,70,22,247,58,22,206,10,134,
+177,17,248,222,211,105,215,79,233,249,180,167,78,9,253,78,121,139,79,161,100,157,42,208,69,142,15,67,131,144,141,158,
+154,89,138,137,117,169,102,17,141,181,2,8,76,212,111,200,42,181,203,74,142,249,90,145,50,237,3,167,61,162,158,249,
+47,250,165,7,68,118,187,254,6,235,20,82,57,243,94,5,177,61,87,32,234,113,68,238,137,37,242,25,145,199,92,176,
+231,46,172,117,237,30,21,212,76,141,69,175,150,140,221,175,8,106,210,115,39,13,83,185,155,208,84,228,187,7,154,15,
+119,30,244,17,87,130,51,66,80,200,5,75,57,161,198,80,152,96,203,53,48,135,27,82,148,15,15,80,179,43,173,114,
+159,154,154,238,237,139,29,124,36,184,14,194,240,53,232,41,232,90,68,77,123,29,146,2,102,124,100,66,110,9,136,92,
+94,28,249,154,0,191,138,206,130,197,180,240,26,87,84,104,65,255,176,217,229,49,88,201,161,180,127,98,159,251,210,42,
+171,9,105,109,100,177,175,223,21,33,185,244,101,217,60,36,237,248,142,38,243,138,196,44,47,242,69,71,237,222,218,122,
+45,131,188,115,199,68,99,212,184,63,166,73,54,164,120,45,161,91,40,50,164,87,147,7,154,11,33,170,20,202,158,64,
+8,110,110,194,24,231,208,104,15,244,61,134,166,221,178,193,52,25,227,224,242,180,188,99,82,94,3,70,223,19,224,79,
+189,218,197,54,86,122,178,50,235,33,181,160,213,45,118,15,84,241,153,89,102,130,161,152,65,64,135,155,183,168,151,240,
+204,153,22,136,85,24,13,143,55,121,67,126,108,172,215,247,180,170,87,106,121,218,77,126,183,6,185,182,253,82,69,197,
+90,29,189,228,245,105,168,180,82,91,96,112,163,102,180,2,56,213,195,163,109,235,115,170,103,235,9,166,17,193,9,46,
+162,15,214,157,38,242,190,125,183,101,214,119,108,183,160,156,87,187,53,173,29,252,203,91,85,204,40,156,131,198,46,76,
+183,142,235,183,0,182,52,208,128,110,161,123,167,163,83,29,14,29,93,211,148,192,56,244,149,183,236,229,4,130,154,84,
+64,176,100,131,27,132,22,119,139,194,184,16,65,109,212,224,113,238,73,44,92,238,37,23,212,116,172,83,42,18,138,135,
+235,34,92,2,15,169,78,71,111,26,135,195,83,157,219,175,162,177,22,49,62,21,3,34,14,28,3,158,249,244,147,117,
+188,92,53,79,156,175,92,167,240,1,27,101,12,80,157,109,136,3,249,32,231,21,183,76,62,27,218,22,203,131,187,229,
+168,152,220,170,85,25,132,244,17,45,121,96,78,101,236,23,52,92,233,197,62,15,224,134,98,73,99,141,131,119,168,68,
+176,206,35,183,102,210,102,116,173,207,142,239,234,203,27,6,173,13,141,99,88,39,51,83,86,135,45,211,86,237,84,133,
+109,78,214,67,105,244,246,58,9,191,174,47,137,240,172,247,132,227,233,191,195,37,206,237,189,185,110,206,131,179,56,154,
+134,164,32,210,48,162,115,170,122,244,131,28,16,38,56,166,42,242,202,61,9,26,207,243,102,16,216,85,21,129,163,251,
+145,9,200,160,57,222,119,148,94,155,129,147,188,98,13,92,14,124,184,231,245,249,30,80,108,54,87,173,246,218,132,152,
+93,85,241,56,210,95,91,240,87,57,55,106,93,39,107,1,200,119,145,156,136,229,137,22,218,163,157,171,34,250,216,110,
+193,99,18,163,102,39,96,169,84,19,89,163,32,68,145,218,135,208,10,175,179,223,145,228,2,114,103,102,229,246,155,152,
+123,124,103,79,77,114,224,219,175,102,17,163,208,29,151,179,240,44,244,245,72,111,81,94,95,213,89,14,205,28,227,108,
+136,44,160,64,45,215,115,198,225,62,55,10,65,91,174,252,246,44,67,162,233,106,223,244,168,175,100,218,55,171,197,23,
+27,101,206,177,81,125,9,165,85,4,33,229,108,26,226,251,197,33,104,7,66,97,120,155,88,171,74,82,53,220,217,31,
+12,248,148,220,96,64,79,160,182,179,56,76,160,85,59,109,87,87,52,154,73,179,129,133,131,179,109,83,100,92,154,34,
+183,212,193,129,138,97,134,116,71,73,3,121,159,94,130,148,91,199,232,141,69,93,199,133,32,107,187,156,241,195,105,141,
+94,77,171,8,211,200,186,99,201,100,92,173,252,237,216,211,111,191,101,115,30,231,142,209,207,150,65,86,150,181,121,143,
+102,237,18,62,173,143,185,208,193,54,222,10,62,224,6,150,93,22,32,145,231,147,70,26,107,247,170,50,87,140,171,216,
+127,175,150,17,180,9,178,79,107,3,188,115,112,12,188,37,130,240,69,126,134,195,150,140,210,220,41,239,241,53,161,58,
+193,150,89,37,13,187,238,157,170,132,250,4,87,170,175,182,7,186,2,140,68,252,109,28,197,83,55,117,249,67,100,24,
+223,164,162,8,50,221,30,232,89,87,220,249,166,29,222,123,2,209,210,250,67,238,201,186,41,20,224,133,241,162,223,150,
+196,152,141,57,162,187,55,114,231,109,237,202,166,102,18,18,222,73,92,232,149,212,50,236,57,43,204,203,59,233,86,105,
+247,116,206,58,55,130,193,201,49,95,198,16,56,210,7,114,110,188,127,254,231,191,189,121,254,226,237,231,79,165,79,64,
+4,146,211,202,82,2,191,106,174,22,115,73,229,81,213,88,153,36,192,167,78,254,247,177,28,138,213,215,138,202,245,142,
+6,210,49,28,30,205,253,143,163,191,19,167,22,139,88,238,73,41,152,23,199,211,69,72,47,38,173,115,234,234,198,143,
+203,35,28,18,203,5,130,173,107,56,35,153,144,120,151,112,254,218,103,170,181,69,226,55,237,3,97,114,204,23,199,223,
+231,13,169,70,54,118,179,221,183,203,92,147,82,224,18,18,173,156,211,251,119,137,89,184,20,185,69,52,16,174,138,127,
+45,182,218,146,116,140,83,182,220,230,225,110,72,71,13,241,128,15,54,175,151,12,84,126,197,210,129,94,59,218,136,44,
+198,210,240,230,116,117,168,22,1,244,248,196,150,22,36,194,154,147,110,173,54,92,209,33,11,194,56,221,40,93,250,212,
+140,45,242,52,82,208,36,44,75,140,107,123,9,26,171,183,220,21,41,26,59,216,118,222,84,20,53,247,130,138,234,114,
+138,175,18,64,238,185,169,209,58,245,76,24,160,182,194,129,132,41,144,214,158,234,59,227,242,42,151,139,166,177,48,73,
+77,116,10,125,62,1,104,46,170,53,66,206,228,86,9,167,77,234,16,24,103,204,148,232,247,74,146,48,182,196,44,158,
+113,144,58,182,192,254,46,120,214,181,57,22,227,114,215,224,15,77,51,62,79,202,136,102,185,30,142,9,154,244,90,207,
+21,111,223,66,57,95,228,19,251,58,103,91,54,209,25,215,229,186,97,61,129,85,247,191,203,231,238,92,172,26,99,214,
+135,94,15,221,139,111,219,248,94,28,118,215,49,245,22,158,233,56,109,27,213,109,230,89,83,81,45,211,220,247,124,181,
+124,61,32,171,213,82,7,205,90,252,239,122,9,168,165,225,174,194,201,140,116,134,60,248,5,46,81,6,228,133,241,57,
+167,36,41,210,148,106,37,156,174,229,124,129,96,81,219,12,99,229,168,24,103,203,121,145,2,88,126,224,214,254,36,244,
+20,186,242,31,227,164,120,204,69,189,225,46,118,146,239,158,239,4,163,113,24,157,157,79,226,191,95,76,103,73,58,255,
+7,41,189,139,203,171,235,229,207,195,237,157,221,189,71,157,227,132,52,156,237,225,137,157,89,73,102,47,83,230,160,37,
+125,199,174,59,119,9,193,194,225,89,216,110,225,50,135,173,93,242,184,197,58,170,98,132,148,151,81,102,233,237,196,230,
+190,207,34,56,112,106,222,103,237,95,230,16,146,79,132,144,48,248,210,68,223,22,209,204,171,98,231,255,150,211,242,196,
+56,54,100,93,21,90,101,221,151,36,242,0,174,125,105,144,184,224,98,126,78,148,47,242,216,88,60,39,225,51,242,90,
+59,57,173,58,41,61,126,144,53,158,150,183,90,214,58,226,79,142,28,114,21,77,145,190,206,220,34,14,91,66,199,157,
+165,232,36,246,34,220,197,231,126,148,54,1,27,181,140,159,46,225,227,160,142,101,153,166,46,78,202,220,19,130,13,61,
+9,158,75,179,202,164,82,6,38,125,72,85,52,11,226,41,190,206,169,201,171,52,11,9,35,162,144,36,95,39,24,165,
+193,69,57,216,38,185,155,149,90,231,250,119,6,117,206,121,30,95,70,73,191,198,115,193,111,33,218,87,110,150,46,115,
+138,26,91,125,112,131,66,236,217,104,50,3,156,91,159,235,117,161,33,192,33,229,2,38,103,27,204,101,101,168,76,207,
+184,161,4,182,27,241,151,22,139,88,191,36,31,51,9,43,10,170,174,131,41,226,112,150,124,72,125,93,44,207,87,69,
+218,53,4,142,22,57,227,22,147,172,78,156,161,239,184,95,181,91,104,239,54,122,42,49,177,178,41,167,110,250,52,230,
+200,117,44,19,105,67,196,156,110,177,189,208,102,139,154,16,172,97,155,181,91,106,117,115,16,118,69,52,51,49,55,159,
+105,244,130,14,66,19,216,168,88,5,79,118,26,14,8,115,141,120,117,13,177,124,228,192,102,221,205,179,50,216,217,147,
+55,16,5,43,122,95,27,27,223,120,92,13,8,174,173,177,229,20,53,27,105,143,197,189,249,184,121,221,83,57,142,230,
+69,200,184,237,163,122,41,89,191,248,148,145,204,127,205,197,213,154,86,150,56,68,136,182,72,136,99,196,56,197,190,170,
+157,151,7,88,55,174,252,93,115,81,249,250,219,128,173,101,149,69,111,109,167,126,43,112,51,62,89,47,39,59,136,191,
+238,50,243,15,107,47,51,183,198,92,115,194,88,62,19,118,121,180,185,178,108,22,80,91,35,115,251,141,205,112,242,38,
+87,99,20,232,241,124,116,207,78,13,9,36,185,131,21,182,223,127,13,119,37,108,29,39,238,85,247,102,7,157,104,56,
+125,223,178,161,15,37,227,10,77,52,156,227,56,250,138,17,10,102,55,226,91,116,160,242,203,73,60,13,73,193,180,67,
+45,234,94,249,106,34,150,39,213,246,184,27,87,167,235,102,168,49,226,218,68,131,252,194,99,53,169,199,39,22,122,106,
+201,113,214,252,209,204,186,169,110,114,141,85,123,120,63,154,17,114,250,155,29,98,255,63,125,87,15,110,104,230,171,22,
+18,46,75,97,36,65,82,10,228,120,198,53,254,227,165,201,13,53,173,243,200,167,92,154,35,128,165,180,198,184,220,57,
+72,128,208,219,36,242,235,119,202,131,186,190,163,170,53,209,240,184,167,46,98,220,88,143,101,134,25,98,243,175,223,240,
+133,226,95,208,79,247,208,243,31,118,31,108,250,209,117,52,246,28,103,142,92,186,120,98,89,105,208,78,73,147,45,143,
+174,81,2,53,104,126,226,235,224,0,235,56,122,98,197,0,224,10,81,102,80,15,149,135,182,36,42,15,195,224,19,20,
+223,152,195,193,114,7,162,35,220,149,156,175,228,33,69,165,70,89,204,204,242,87,49,207,64,227,77,158,81,153,253,100,
+22,154,112,113,68,66,109,92,176,145,234,224,22,155,14,3,11,58,235,14,52,60,67,56,27,31,214,168,76,84,87,144,
+236,203,179,237,150,100,245,247,5,36,91,130,138,54,153,73,241,36,184,108,251,1,133,50,62,30,93,234,241,148,78,108,
+204,192,240,218,166,210,102,109,96,109,250,247,37,8,21,7,91,8,4,202,224,36,122,54,219,112,40,172,190,13,24,180,
+168,62,103,10,116,155,119,245,107,132,134,26,115,175,24,68,147,133,87,123,202,103,152,108,238,89,227,152,255,28,151,188,
+141,1,26,198,87,129,163,172,206,141,192,9,31,86,41,99,227,169,121,6,16,150,254,77,222,35,238,148,134,179,204,181,
+62,40,129,88,0,16,168,18,108,123,145,19,69,58,238,62,46,76,239,56,2,74,111,112,2,154,254,172,1,237,53,241,
+28,243,138,129,56,238,107,65,33,243,211,9,108,184,95,250,171,137,190,213,72,144,13,112,122,191,93,161,204,112,80,91,
+216,194,137,42,150,181,48,191,125,3,98,171,22,136,53,172,203,221,92,179,155,95,37,197,124,182,188,37,113,200,100,129,
+20,245,43,156,80,168,109,104,195,138,241,252,173,206,67,214,188,232,141,104,218,7,17,188,113,205,156,68,157,7,90,230,
+110,49,1,142,90,63,153,35,129,176,45,189,212,87,35,27,171,206,209,221,70,96,109,242,65,148,155,120,179,219,205,201,
+140,186,114,161,174,52,226,255,56,137,139,168,58,95,41,217,251,32,172,240,140,142,148,231,218,249,169,67,110,222,76,90,
+219,117,69,245,144,134,111,74,235,156,153,138,99,41,67,186,16,109,9,175,3,16,161,11,39,136,244,144,141,206,229,99,
+128,152,152,179,137,221,48,43,147,243,112,9,78,182,253,250,203,255,234,24,228,227,172,136,218,92,7,3,34,100,160,158,
+174,192,249,239,86,61,211,148,177,130,196,85,192,170,11,173,58,19,27,195,71,137,51,2,180,58,139,229,141,110,211,130,
+85,221,184,47,199,57,13,116,129,122,47,155,133,74,203,155,46,38,191,91,160,124,93,243,255,26,217,125,229,44,68,19,
+175,131,48,252,180,56,63,151,244,121,77,17,247,54,3,165,117,63,229,8,9,101,117,101,227,209,181,102,134,203,42,39,
+13,3,166,241,57,151,224,118,173,193,77,167,145,172,235,141,36,182,52,12,183,165,31,203,216,109,173,18,93,211,82,207,
+130,86,251,123,183,221,90,42,45,243,179,211,106,229,169,246,227,176,87,221,202,195,241,16,61,235,28,74,215,185,250,242,
+142,128,163,196,21,118,74,58,237,56,196,92,114,109,22,90,50,84,218,202,64,21,207,19,133,229,57,171,50,93,101,13,
+43,154,113,150,164,178,156,3,17,245,65,59,54,152,53,73,98,18,32,46,221,155,95,247,244,189,237,184,178,148,9,99,
+121,41,192,160,87,247,153,74,73,253,154,147,245,224,230,128,205,50,189,61,199,48,108,170,79,31,158,127,15,143,41,255,
+237,62,117,15,230,156,179,101,197,171,131,167,72,0,38,88,177,58,121,226,231,163,158,34,201,116,218,177,133,73,46,142,
+108,33,190,72,247,110,92,106,21,243,206,130,26,212,8,98,108,178,245,165,35,115,125,212,132,14,146,104,214,45,131,13,
+145,144,156,125,32,84,164,39,38,200,125,53,42,163,31,218,26,160,25,16,208,93,147,54,79,115,139,73,164,248,51,105,
+102,213,175,159,202,80,9,4,187,155,235,27,56,184,23,186,103,184,47,226,130,161,162,220,52,152,53,146,129,129,119,204,
+113,255,184,71,250,187,188,120,27,118,27,39,162,206,223,83,67,213,186,243,58,54,131,165,203,215,62,247,139,229,226,221,
+158,44,231,41,237,154,25,60,1,3,23,34,240,41,167,96,222,45,145,118,101,215,109,214,106,209,6,117,244,198,159,100,
+125,27,180,253,198,90,92,222,243,21,162,104,169,130,117,105,45,170,27,31,63,192,218,91,123,249,69,115,164,189,250,245,
+92,93,251,54,220,117,199,115,78,9,40,143,219,238,228,56,57,173,78,236,36,205,235,67,18,159,157,131,196,241,231,114,
+160,201,26,123,235,77,29,181,76,65,73,203,129,11,52,209,97,135,200,161,128,123,107,250,73,118,11,210,247,122,192,99,
+52,235,180,164,42,69,233,46,215,169,133,66,150,23,76,85,3,119,18,0,91,243,105,92,124,230,230,191,104,8,143,117,
+69,71,96,240,156,51,12,53,192,162,25,248,192,165,235,215,127,86,77,80,121,215,203,88,110,174,216,18,245,9,54,90,
+206,248,18,7,236,110,196,150,240,65,50,124,113,19,29,145,82,244,98,84,23,17,183,246,167,55,26,24,154,145,16,159,
+21,75,175,211,239,227,206,88,45,245,181,193,217,40,13,151,62,82,191,18,69,178,102,111,175,76,163,7,190,52,150,55,
+166,68,205,10,110,26,165,75,192,43,49,65,10,55,37,10,84,125,77,227,184,139,92,52,209,180,30,17,195,72,95,6,
+198,200,110,184,88,204,239,158,105,43,155,231,210,216,202,34,215,98,34,195,152,104,82,48,134,179,69,64,19,63,177,105,
+118,42,238,107,9,144,114,142,21,67,178,161,202,46,97,223,42,14,57,205,14,197,221,175,2,142,74,67,114,79,89,143,
+38,244,168,41,58,172,147,191,48,160,81,183,45,188,48,250,202,248,190,154,128,197,53,137,53,106,146,200,165,244,13,68,
+45,235,193,146,8,78,217,2,87,31,30,234,90,125,121,199,63,106,229,74,74,91,125,91,137,63,190,225,12,145,27,129,
+173,3,122,196,216,95,64,104,32,233,228,37,131,223,15,132,145,205,227,18,200,237,172,165,1,195,109,36,3,174,64,59,
+113,164,234,195,129,124,144,244,102,214,151,159,76,21,128,188,243,94,215,144,11,140,234,93,203,237,40,72,44,44,99,168,
+159,119,109,158,212,244,113,15,85,167,123,98,169,122,118,38,201,241,218,73,87,86,142,114,146,135,42,107,157,98,38,243,
+123,234,16,27,237,133,193,120,215,238,172,86,144,74,206,104,51,64,169,186,110,120,88,183,94,21,242,118,183,112,221,18,
+6,10,236,15,144,201,200,4,193,113,232,155,238,215,200,69,36,106,255,75,36,237,54,17,123,173,140,252,73,160,188,237,
+36,82,194,247,29,213,197,211,162,85,54,21,217,147,196,83,129,1,139,194,20,192,64,14,215,111,35,151,44,3,153,21,
+176,4,33,185,167,91,9,107,71,62,47,29,38,108,190,152,248,67,96,155,84,224,76,27,200,231,213,213,71,228,36,8,
+198,141,217,161,207,165,76,234,84,89,33,223,176,164,60,187,185,173,216,154,126,111,233,147,191,215,91,171,117,184,174,76,
+179,55,225,235,86,32,164,29,19,219,33,146,220,169,146,115,151,205,73,165,102,99,164,111,117,107,10,51,108,18,199,101,
+69,20,56,169,215,235,72,158,157,14,180,42,212,135,217,176,202,185,211,146,22,72,219,152,75,107,150,164,250,129,177,72,
+159,92,181,142,113,38,169,228,91,39,45,143,152,48,91,12,171,182,93,107,113,101,119,183,166,132,12,20,164,86,7,151,
+241,121,64,116,9,72,62,231,116,4,254,85,22,23,145,92,80,203,165,76,254,2,201,137,100,167,211,64,106,160,7,55,
+165,43,32,37,138,19,39,43,78,218,179,41,254,17,157,243,132,68,92,100,87,241,100,80,90,87,125,153,206,227,40,132,
+228,36,175,249,32,188,120,190,229,64,133,215,24,118,71,194,214,128,212,238,170,202,241,169,50,111,73,101,172,55,113,110,
+214,37,2,189,82,47,182,163,221,90,182,131,211,45,145,96,0,131,226,40,2,203,134,139,134,87,154,91,93,123,210,72,
+236,218,150,105,41,52,229,111,86,221,150,232,25,206,99,38,101,194,86,35,180,54,179,34,109,101,186,40,60,237,151,188,
+197,152,218,220,111,208,204,74,18,169,104,4,189,214,186,249,217,52,37,241,222,161,247,197,109,164,190,235,40,241,67,39,
+220,25,209,82,34,88,41,62,148,197,145,98,118,136,161,216,64,33,64,196,149,224,72,107,195,91,168,147,199,92,68,75,
+129,72,119,46,164,31,71,5,98,115,0,151,3,206,68,97,84,193,74,240,106,168,235,58,230,205,85,215,77,197,6,160,
+181,245,1,109,252,46,89,174,108,23,133,91,205,110,44,3,213,220,121,136,251,135,75,186,243,98,186,224,156,242,230,239,
+79,17,124,75,246,155,31,56,45,106,203,135,234,205,239,145,7,225,214,178,250,67,89,144,255,127,82,185,144,167,233,121,
+218,199,160,26,169,23,144,4,222,164,26,31,110,104,219,142,60,59,217,224,113,131,194,214,192,92,207,39,206,107,228,141,
+95,32,195,78,6,234,167,91,225,66,166,25,254,145,81,19,195,161,73,61,254,205,214,235,225,246,240,245,198,38,110,102,
+161,17,73,148,239,184,58,17,196,141,113,138,240,173,129,255,136,47,117,248,157,218,1,64,14,252,199,143,86,58,125,187,
+254,102,193,121,76,208,187,211,181,202,153,1,237,249,143,172,17,241,47,12,105,219,47,199,244,224,230,70,97,41,73,203,
+251,102,248,221,222,139,239,190,163,5,148,85,198,171,239,134,47,30,13,118,233,213,15,48,193,116,190,121,189,187,243,120,
+231,21,253,230,245,230,74,175,159,188,222,123,129,68,182,99,206,95,219,249,102,251,249,206,206,238,176,179,170,101,87,151,
+212,229,86,166,18,162,215,181,61,169,5,67,235,4,50,221,42,113,101,110,162,161,3,115,129,30,210,87,150,217,155,47,
+228,94,180,7,55,58,109,4,178,75,53,110,149,228,180,39,87,49,17,173,190,142,71,176,135,32,89,160,137,48,33,3,
+244,227,242,62,2,220,245,210,93,223,194,93,167,117,153,176,127,34,74,167,16,154,151,186,97,106,32,240,167,85,94,43,
+219,201,70,4,180,230,78,107,122,220,246,213,193,200,185,38,241,168,150,39,10,25,155,113,153,132,233,191,83,157,85,105,
+163,195,142,151,178,219,72,254,114,215,84,107,231,45,193,110,245,45,135,29,173,77,138,8,3,113,197,81,40,93,127,58,
+39,1,57,180,226,74,228,35,158,111,25,130,150,94,111,47,172,181,228,144,212,233,78,175,178,200,126,85,37,104,206,186,
+18,172,137,95,85,103,49,215,53,136,45,124,85,5,173,191,127,101,165,255,238,225,124,137,88,180,196,251,154,137,76,39,
+127,233,233,252,159,82,94,252,124,237,81,123,28,248,224,72,253,150,173,66,186,208,156,171,67,120,129,16,90,187,77,49,
+111,84,142,54,9,163,168,29,214,189,51,238,162,103,41,80,181,176,58,199,7,188,255,149,161,123,119,170,90,70,74,105,
+238,15,240,64,4,221,186,140,165,7,84,197,197,60,53,26,155,50,185,115,224,131,24,116,43,197,23,209,101,0,17,90,
+42,15,101,249,198,144,129,201,117,227,122,7,203,184,8,120,125,155,225,8,190,22,204,121,35,74,89,177,115,155,111,143,
+36,33,75,162,23,151,96,94,165,237,196,181,126,72,229,193,167,18,147,212,56,38,37,127,101,172,83,157,4,42,71,136,
+137,142,10,105,27,236,230,95,189,114,56,127,145,172,131,95,254,18,62,252,139,239,252,211,53,169,97,157,100,236,18,38,
+74,34,78,21,211,147,106,43,80,167,83,55,177,86,113,51,15,76,198,169,99,205,86,216,127,186,113,194,225,108,182,85,
+142,133,42,29,173,81,66,220,93,81,237,162,8,232,48,103,252,169,231,39,211,209,53,135,77,128,104,140,21,213,77,236,
+6,99,155,212,237,234,170,115,130,26,143,197,114,30,169,137,148,107,129,30,3,131,98,215,52,246,29,145,110,186,85,59,
+61,59,247,207,46,193,26,161,12,64,110,80,79,83,214,4,252,203,56,143,71,241,52,46,150,37,248,127,101,167,44,108,
+106,225,242,233,189,255,7,206,166,125,102,106,184,0,0};
+
+const uint8_t DASHBOARD_RULES[] PROGMEM = {
+31,139,8,0,0,0,0,0,2,255,141,88,109,83,219,72,18,254,158,95,49,169,112,177,84,113,132,109,48,239,144,2,
+194,238,230,54,64,42,80,151,75,165,114,155,145,53,66,90,228,25,223,72,142,241,18,239,111,191,167,123,36,75,22,36,
+23,23,32,107,166,231,153,158,126,121,186,135,245,117,113,157,40,97,167,153,202,133,137,133,20,191,201,48,45,46,76,164,
+196,36,147,186,43,242,68,90,21,137,112,46,10,8,70,50,79,66,35,109,36,164,142,196,204,216,91,101,215,83,29,169,
+187,224,207,60,120,178,238,224,34,245,53,29,41,17,155,44,51,179,156,23,230,114,92,109,147,106,183,201,169,177,42,72,
+130,39,234,110,98,108,33,70,70,231,133,120,125,252,81,28,138,254,230,102,175,43,206,143,255,253,199,111,199,39,111,174,
+175,104,104,224,6,78,222,94,158,254,78,3,36,113,113,124,126,246,199,201,199,235,51,26,216,30,236,175,98,125,56,59,
+251,29,120,52,247,169,115,110,116,167,43,58,215,83,69,143,15,42,226,183,100,74,143,95,108,74,143,43,89,240,99,170,
+59,159,247,233,44,103,114,148,136,132,116,197,95,40,94,192,70,51,13,244,204,88,88,198,208,201,172,18,146,126,115,49,
+150,122,238,230,114,122,229,117,121,235,120,167,151,111,47,223,147,66,247,226,36,155,170,61,209,121,182,17,238,12,226,45,
+108,252,171,85,74,211,200,96,48,26,14,73,205,247,42,162,119,21,111,226,131,247,143,138,12,74,67,177,28,141,250,67,
+12,189,155,218,73,198,56,114,103,56,140,183,49,116,105,165,190,225,161,56,220,29,108,140,58,221,39,2,159,107,37,51,
+222,79,169,173,81,159,150,166,250,150,225,71,155,59,187,187,24,120,155,142,121,217,206,38,192,73,163,211,185,100,133,122,
+91,225,86,68,10,252,43,53,153,42,88,38,220,30,197,49,134,62,36,105,225,54,219,136,135,241,110,71,44,246,159,172,
+158,121,148,25,173,112,228,59,113,120,36,254,121,117,121,17,76,164,205,149,199,95,243,194,166,250,38,141,231,222,157,239,
+183,252,55,145,17,150,105,90,118,197,98,158,246,177,54,186,42,164,45,60,196,67,167,215,105,175,193,102,163,91,172,26,
+211,170,47,107,247,16,247,206,101,145,4,113,102,140,245,198,98,93,108,245,124,127,177,231,166,198,226,31,244,190,248,210,
+130,137,228,252,184,0,140,55,206,187,98,90,140,46,227,56,87,133,79,160,13,52,204,50,30,62,226,69,83,108,157,226,
+216,223,23,2,65,4,133,100,70,128,185,200,83,141,180,232,239,110,247,86,119,155,41,117,11,129,203,24,59,226,73,187,
+120,244,124,33,54,124,40,184,237,128,122,152,69,20,99,98,117,117,154,95,106,82,53,236,210,98,214,241,196,192,79,82,
+123,94,24,148,216,185,56,58,170,247,33,116,223,23,207,69,191,109,63,142,90,86,196,155,116,69,26,49,220,36,40,131,
+57,70,170,123,9,13,37,65,10,231,28,30,146,72,219,225,90,205,56,193,9,36,141,186,66,35,247,187,46,51,24,206,
+187,23,173,97,214,60,223,19,72,105,98,29,77,113,223,19,139,182,114,0,62,41,253,203,192,172,21,18,145,226,161,43,
+148,198,80,117,220,230,70,63,16,195,198,8,206,61,17,203,44,87,15,55,140,84,44,167,89,241,14,58,209,158,37,40,
+167,211,215,84,205,88,225,44,189,73,144,18,125,151,101,206,80,123,226,83,101,4,175,143,56,125,141,232,189,21,51,89,
+40,75,105,197,36,16,16,1,248,221,165,181,56,160,79,201,109,194,26,51,174,229,152,23,154,130,27,132,168,212,132,249,
+183,150,3,91,248,78,9,250,44,165,55,137,238,32,104,166,69,45,235,152,164,9,58,132,216,123,37,35,164,89,45,230,
+216,197,255,236,96,67,178,125,121,54,246,3,157,13,63,27,187,48,195,102,15,8,253,193,182,195,116,211,56,17,126,54,
+119,48,61,236,227,207,70,191,57,139,99,224,103,72,60,190,181,81,206,54,213,119,82,155,188,197,54,97,108,239,62,220,
+2,35,36,209,27,98,190,223,167,77,54,135,205,249,45,236,64,139,182,104,126,176,219,115,0,56,16,249,154,56,254,88,
+35,70,64,228,146,18,73,104,83,80,125,162,138,149,165,121,193,36,15,44,80,191,66,174,107,245,85,89,204,131,245,17,
+221,38,139,68,2,33,99,231,75,150,143,167,122,84,164,70,139,24,78,123,19,121,4,226,11,23,49,46,164,166,185,98,
+86,3,232,149,42,88,32,24,203,137,199,236,120,135,172,34,26,36,241,216,88,225,129,109,69,74,213,111,31,143,3,49,
+24,110,225,203,139,23,190,72,99,225,61,37,44,164,102,238,165,72,102,171,138,169,197,97,220,234,34,177,102,198,187,156,
+89,11,170,234,92,24,214,9,135,37,206,92,180,82,214,224,96,153,156,228,20,229,178,43,66,23,233,178,102,143,231,162,
+166,18,16,199,115,33,3,206,39,40,21,6,72,41,26,10,151,67,146,134,156,125,63,148,150,157,89,163,111,196,44,45,
+18,52,25,174,181,128,161,17,193,81,206,71,157,40,131,80,235,10,124,237,116,30,218,147,86,188,179,38,204,212,216,155,
+172,90,116,150,128,236,72,113,64,198,214,140,187,162,48,172,255,197,116,28,42,27,164,249,27,93,168,27,101,81,62,72,
+77,45,142,14,89,208,189,28,28,66,126,191,233,33,157,254,119,74,128,228,27,194,249,145,175,130,60,253,75,49,17,242,
+108,166,244,13,78,8,96,126,165,120,153,59,113,214,210,163,69,28,208,131,225,176,114,52,187,242,216,90,57,135,170,252,
+244,38,175,74,198,245,197,183,111,162,61,25,184,68,172,125,222,161,166,139,44,4,85,85,84,181,30,220,162,57,209,160,
+83,111,181,36,243,82,215,163,70,159,181,68,252,82,183,129,208,27,144,211,9,172,36,214,238,107,217,69,213,225,124,105,
+98,151,251,173,96,187,150,237,231,176,157,236,66,20,232,69,42,229,27,27,60,117,206,89,30,194,217,103,57,248,192,48,
+103,228,128,178,133,91,154,163,180,82,213,206,165,81,101,30,78,185,178,14,82,55,92,239,114,191,36,38,210,162,152,35,
+90,99,212,64,42,97,226,41,156,223,113,125,76,135,213,113,227,1,70,198,94,67,151,95,211,175,138,153,165,84,135,11,
+96,181,117,5,77,177,118,173,238,138,51,61,130,129,172,231,35,147,232,155,231,64,253,218,178,117,239,219,140,3,36,27,
+43,133,140,43,140,65,243,161,111,218,91,60,93,255,207,179,79,189,151,187,242,101,252,249,126,107,177,182,158,6,133,202,
+11,236,224,74,116,13,119,236,170,179,24,79,97,17,116,60,183,136,234,91,37,158,161,95,13,227,184,194,93,180,109,247,
+41,5,131,124,118,6,44,93,168,52,172,161,114,50,199,170,41,159,150,13,7,117,27,161,51,247,138,2,206,97,32,58,
+132,115,105,56,230,234,200,40,199,214,234,142,18,173,125,68,151,109,37,33,117,169,76,83,67,198,222,169,166,184,15,104,
+76,84,236,5,114,224,201,213,236,114,122,176,33,136,237,100,92,80,37,40,92,83,145,7,226,23,28,95,150,82,19,9,
+169,113,26,105,234,12,186,66,70,168,47,51,211,74,197,7,170,214,45,73,223,21,169,90,129,211,196,24,180,39,56,54,
+218,3,98,107,77,55,177,121,19,170,164,113,186,144,128,185,150,118,207,51,92,196,60,156,50,245,93,243,102,136,139,42,
+182,247,12,81,189,191,170,16,99,212,201,186,118,255,136,135,56,22,23,164,208,218,61,119,220,149,169,253,69,93,74,86,
+86,50,234,119,87,187,217,18,161,202,119,23,87,149,13,58,92,180,168,96,151,97,128,8,191,85,19,132,131,161,86,121,
+150,40,45,202,123,154,59,123,57,65,89,47,179,140,162,17,155,140,249,178,70,61,223,195,18,99,21,10,100,158,92,211,
+178,186,198,252,12,39,184,233,113,202,215,156,165,237,227,52,67,144,120,33,89,188,52,28,23,10,110,157,81,33,168,111,
+167,166,125,18,112,55,222,246,101,228,110,77,132,90,39,125,143,22,242,144,43,45,37,56,201,54,0,146,128,107,54,74,
+162,87,126,125,46,254,238,35,202,113,173,32,212,87,162,47,208,187,34,194,142,112,43,232,53,23,150,237,119,185,182,122,
+91,46,111,106,243,40,202,162,244,210,57,194,128,92,64,52,7,74,131,18,123,85,179,36,242,36,141,203,242,196,62,234,
+208,221,217,194,99,35,132,183,13,112,237,37,151,231,228,83,142,103,220,171,139,4,236,42,70,9,221,108,163,71,92,103,
+178,236,53,121,173,188,2,221,55,42,18,95,168,14,15,221,68,25,77,220,238,55,107,254,141,156,148,119,175,151,206,31,
+251,45,4,152,157,100,112,206,166,227,127,38,56,86,28,194,24,135,98,99,0,235,245,96,189,202,63,7,7,52,245,192,
+31,109,159,60,178,188,154,252,1,2,220,241,154,54,97,226,4,57,81,7,58,213,57,110,21,184,7,89,85,93,185,168,
+96,116,217,43,218,132,38,154,179,83,104,24,105,19,172,0,46,91,83,121,99,92,115,74,95,14,220,213,24,33,226,65,
+19,244,243,3,159,39,208,174,174,172,126,208,44,228,102,172,254,127,154,56,231,0,207,71,196,173,4,106,253,242,13,33,
+9,67,144,80,219,16,139,229,183,58,65,141,165,255,240,184,173,239,203,52,2,160,139,14,190,13,214,43,203,64,18,203,
+216,104,209,197,126,147,173,10,59,85,21,95,157,74,75,165,111,25,253,15,195,158,123,81,106,12,232,70,193,109,92,193,
+255,90,226,204,33,149,194,57,53,41,15,162,254,22,119,64,244,196,55,80,35,71,227,112,135,90,3,132,42,246,104,160,
+212,25,163,117,76,183,99,150,229,190,199,105,51,73,81,91,241,56,112,186,236,151,199,184,134,68,95,209,95,55,176,247,
+61,94,169,229,170,177,189,154,60,90,10,134,75,5,203,206,174,118,18,157,169,25,63,174,176,85,255,149,8,203,224,49,
+141,128,170,130,139,135,27,140,185,226,72,218,140,239,71,255,3,215,128,109,172,26,21,0,0};
+
+const uint8_t DASHBOARD_CSS[] PROGMEM = {
+31,139,8,0,0,0,0,0,2,255,173,91,91,143,163,200,21,126,239,95,65,166,53,74,123,2,12,55,187,109,172,68,
+153,158,157,206,69,217,40,210,190,36,90,237,3,134,178,33,198,96,1,182,187,23,249,191,231,156,186,64,1,133,155,158,
+108,148,29,153,91,213,169,83,167,190,243,157,75,127,254,164,61,23,249,65,171,98,162,125,248,107,176,73,170,127,230,17,
+209,190,28,143,218,191,138,188,202,171,215,35,249,160,69,164,76,118,153,169,125,250,124,231,23,121,94,213,97,158,230,133,
+81,134,49,57,16,63,10,138,253,218,48,54,59,255,222,250,98,125,181,109,184,40,109,255,222,182,109,207,126,194,11,7,
+46,150,246,87,103,142,23,174,127,239,88,206,220,121,198,111,34,184,88,56,79,238,130,94,192,123,238,220,125,242,150,112,
+149,100,123,255,254,217,125,158,63,175,216,21,60,252,226,126,121,122,250,10,151,135,83,69,252,251,199,231,229,114,133,19,
+108,138,32,131,145,150,79,143,95,159,159,197,245,79,48,244,23,103,62,183,224,70,16,134,48,244,183,111,139,175,40,92,
+190,221,130,64,223,28,199,193,143,115,152,199,113,190,206,231,223,224,162,32,48,206,183,103,15,254,135,143,96,156,29,76,
+244,252,180,114,220,175,215,187,79,245,38,127,49,202,228,215,36,219,249,155,188,136,72,97,192,157,245,33,201,140,75,18,
+85,177,111,93,239,226,234,144,234,155,60,122,173,15,65,177,75,50,223,90,111,130,112,191,43,242,19,8,121,14,138,7,
+212,213,108,77,117,200,175,97,121,179,245,54,207,42,223,158,31,95,62,219,230,124,174,253,45,171,72,161,151,175,101,69,
+14,198,41,209,203,32,43,141,146,20,201,118,157,159,73,177,77,243,139,241,226,135,105,114,132,57,109,61,118,244,216,213,
+143,205,164,252,102,141,163,26,219,224,144,164,175,254,135,159,142,65,72,180,191,192,206,146,114,255,65,231,83,180,3,167,
+164,130,59,70,9,175,225,18,13,211,114,200,97,157,38,25,49,98,146,236,98,144,207,180,231,56,52,27,23,84,65,124,
+199,57,190,92,197,76,244,142,189,196,59,174,124,7,150,69,23,104,92,216,56,11,11,36,220,156,170,42,207,244,36,59,
+158,42,189,36,41,9,43,250,141,159,100,49,200,83,113,29,241,43,241,126,29,158,138,18,110,31,243,4,229,191,222,249,
+219,60,60,149,198,57,41,147,77,74,234,252,84,161,196,62,136,165,149,121,154,68,26,87,58,90,197,108,205,31,163,21,
+148,164,194,183,174,119,63,199,73,20,145,236,151,58,74,202,99,26,188,250,89,158,145,223,37,135,99,94,84,65,6,51,
+155,135,60,203,187,186,252,59,169,158,138,32,201,74,237,71,120,246,65,63,37,6,190,132,186,35,250,143,36,75,115,189,
+185,198,1,192,100,163,90,222,116,188,195,118,157,235,8,69,49,75,18,214,61,211,112,58,111,185,248,22,88,211,165,222,
+166,228,197,183,97,236,224,120,108,36,223,21,73,180,198,127,12,176,27,184,83,17,3,134,59,29,178,210,119,22,30,168,
+4,140,245,16,188,60,88,186,189,45,102,212,116,197,214,90,214,57,190,222,125,254,164,149,73,68,54,65,129,231,221,196,
+223,245,192,128,75,123,182,230,7,160,96,31,247,149,13,154,62,6,81,132,102,228,224,180,142,5,22,32,132,68,201,215,
+248,143,17,37,5,236,122,146,103,62,147,114,189,11,142,32,40,188,123,204,203,132,62,40,171,36,220,191,174,171,252,8,
+71,169,43,171,153,230,187,188,238,140,26,164,0,85,70,2,139,47,253,144,160,129,208,33,109,139,27,160,255,104,89,154,
+189,2,137,190,243,52,12,206,109,69,94,42,35,34,33,160,5,149,23,109,231,122,119,143,162,25,112,26,247,90,121,222,
+53,50,110,210,60,220,131,224,89,112,134,157,214,202,67,144,166,221,135,242,94,219,195,83,179,30,154,80,79,78,211,90,
+128,152,66,249,176,88,60,8,120,34,233,172,90,48,77,95,14,110,1,31,3,149,71,135,105,246,60,136,146,83,201,148,
+58,52,86,149,66,58,203,152,195,50,164,85,130,121,200,118,232,57,173,172,126,140,88,167,176,63,103,38,94,49,1,17,
+134,0,75,61,192,8,200,202,24,212,140,65,119,169,172,138,124,79,228,49,112,154,136,156,57,172,26,104,132,193,169,202,
+215,42,137,184,118,148,103,161,167,56,79,214,174,71,215,11,179,104,155,186,123,208,215,83,182,106,137,234,99,226,109,114,
+0,200,131,191,96,3,130,163,102,94,9,223,224,202,93,14,54,113,110,125,28,174,134,25,150,152,61,201,40,98,114,243,
+68,212,97,54,142,83,152,105,114,86,0,68,190,199,53,131,179,140,131,40,191,128,21,90,104,130,90,243,16,62,62,193,
+41,155,110,139,61,4,100,159,131,194,26,95,120,41,224,213,32,123,189,128,179,64,217,130,51,95,189,187,104,151,79,127,
+223,92,63,174,52,40,140,29,62,5,17,30,108,119,30,145,157,46,155,4,191,0,82,49,107,117,68,113,23,126,133,164,
+187,0,217,2,209,237,203,6,248,136,231,160,85,39,32,47,216,151,134,200,11,211,104,199,96,71,40,4,195,205,90,108,
+159,213,202,207,55,91,101,109,147,180,186,144,108,208,210,92,103,20,115,37,237,20,187,77,240,96,131,239,112,116,251,81,
+55,151,203,25,125,26,21,249,209,216,38,41,140,13,32,118,42,30,16,25,102,235,95,225,204,69,176,60,96,12,184,8,
+237,40,31,163,225,166,14,161,4,190,75,54,85,198,55,210,179,218,141,244,172,193,70,174,86,43,188,55,238,170,110,170,
+106,108,255,154,253,105,117,197,165,50,225,237,164,131,61,244,53,62,23,190,133,162,139,75,165,176,93,128,93,40,208,254,
+6,76,202,14,149,159,208,177,253,254,239,9,54,116,251,10,76,0,46,193,7,246,208,227,18,195,219,212,127,16,88,3,
+30,164,17,167,102,210,101,143,192,237,172,111,235,87,246,58,199,112,97,30,148,47,100,164,44,31,108,211,90,206,248,160,
+101,253,62,68,117,134,216,206,71,138,234,190,189,58,238,74,95,44,241,255,166,221,124,119,255,252,188,180,150,214,112,134,
+254,39,30,31,216,7,93,7,192,47,163,58,71,71,91,189,250,230,124,205,169,104,68,182,193,41,69,158,24,164,164,168,
+4,9,71,206,67,15,150,102,181,91,237,136,173,238,185,132,214,189,14,150,203,226,144,217,192,24,130,23,30,118,64,168,
+197,156,38,223,224,90,204,70,79,117,151,26,34,191,234,127,253,200,60,70,24,20,81,253,222,3,212,93,6,165,121,50,
+241,27,206,142,209,1,55,82,97,143,101,21,20,168,189,48,126,135,67,64,250,72,65,31,255,185,194,183,26,6,33,130,
+19,35,65,30,46,220,98,235,244,106,53,67,46,200,145,4,213,131,167,119,72,50,24,114,232,222,254,194,29,126,225,220,
+254,194,233,127,1,84,251,152,38,213,200,87,157,151,53,23,253,192,149,125,224,78,250,194,89,176,165,131,166,91,235,160,
+155,37,216,241,149,62,211,204,115,221,208,100,215,250,110,154,204,167,210,204,222,142,54,92,92,177,181,111,121,131,62,135,
+164,56,44,156,188,39,57,121,79,205,84,149,8,51,25,255,17,5,130,104,71,234,137,152,139,43,149,93,44,6,65,246,
+100,175,213,37,176,247,79,222,151,47,207,207,189,96,113,224,44,20,56,46,144,31,162,235,109,115,204,232,58,6,196,141,
+2,159,235,233,246,234,81,95,121,128,149,94,23,99,25,107,3,51,171,94,187,22,36,192,193,132,32,95,139,130,50,38,
+29,156,86,80,223,155,1,46,165,195,192,133,254,241,237,135,146,242,31,196,92,142,84,210,46,219,195,93,246,84,154,132,
+56,127,38,121,113,21,167,189,210,57,148,129,68,56,160,177,236,254,78,7,20,155,105,44,17,118,72,94,30,18,136,32,
+64,131,186,248,76,91,88,31,245,10,118,17,182,163,0,139,152,233,73,86,146,10,6,64,16,197,255,152,163,153,207,117,
+241,159,233,206,184,36,151,0,128,64,146,229,214,52,206,71,189,93,168,24,224,144,148,101,45,9,46,230,182,248,252,18,
+203,71,60,60,109,136,38,125,55,105,98,123,217,153,88,86,19,63,46,56,172,216,184,21,30,133,160,60,66,176,111,80,
+74,225,219,253,205,115,186,187,55,32,226,30,37,226,247,118,228,88,206,74,191,183,182,224,245,22,179,174,245,13,72,194,
+132,180,72,3,250,46,37,173,130,20,49,44,232,49,166,142,45,80,87,238,97,88,115,67,77,206,188,107,6,178,186,5,
+118,73,188,214,29,34,4,10,3,6,71,9,59,131,213,157,34,224,194,216,98,122,252,41,133,68,14,141,137,222,128,65,
+156,151,236,186,80,46,1,219,68,38,238,48,237,50,170,2,227,105,60,161,199,156,246,186,165,202,74,74,173,166,206,11,
+1,171,61,239,209,207,55,12,33,71,226,210,110,95,164,159,131,34,9,140,99,1,52,149,68,127,172,138,19,249,69,65,
+140,92,21,9,165,81,92,20,188,254,190,212,40,184,48,12,219,164,251,41,41,186,185,51,200,208,53,177,218,155,30,19,
+145,253,229,59,178,59,148,145,122,35,140,116,18,22,172,186,54,174,58,147,210,115,42,167,9,14,106,34,210,56,150,114,
+120,67,214,125,72,89,250,139,102,102,7,97,78,111,132,82,35,137,3,20,45,2,163,163,35,169,2,210,48,222,243,115,
+235,200,167,104,36,177,48,6,78,44,193,210,55,244,183,200,72,19,130,118,104,9,72,52,201,94,89,78,102,160,58,230,
+215,227,100,26,26,173,222,6,139,245,116,7,210,217,214,46,213,42,234,209,148,213,13,124,17,187,234,179,140,254,21,7,
+210,146,94,134,181,77,34,127,156,54,114,216,201,255,80,174,30,22,121,154,214,82,37,6,211,130,172,80,80,197,195,200,
+3,97,202,251,62,218,43,6,149,93,6,125,83,44,195,29,40,136,129,1,251,10,212,139,225,123,245,128,159,207,134,108,
+124,169,150,74,193,37,251,186,189,51,247,228,85,57,32,207,101,116,34,180,55,150,238,244,150,46,184,9,76,65,151,160,
+164,221,130,99,15,135,102,117,140,16,168,232,41,101,89,180,203,158,239,25,87,27,160,236,195,2,227,40,61,12,210,240,
+129,86,20,52,67,115,40,11,152,117,51,45,150,132,23,44,255,219,100,202,10,2,0,14,76,250,138,51,212,109,37,112,
+206,3,174,203,62,158,12,252,156,137,60,246,66,195,38,231,53,98,64,52,87,67,239,55,56,241,86,30,175,141,236,69,
+142,206,125,43,184,80,86,25,84,59,6,43,214,204,170,30,36,131,216,125,109,51,154,62,186,229,230,231,220,205,211,241,
+55,245,64,253,235,223,72,199,43,220,182,181,148,166,100,133,147,184,40,135,115,94,241,54,51,206,230,89,176,1,148,7,
+69,128,186,182,149,111,245,139,57,195,226,13,69,192,109,94,28,124,250,11,5,254,207,131,241,8,54,136,249,117,120,95,
+177,86,174,40,58,133,146,236,73,65,29,93,46,104,208,232,243,233,42,215,88,6,89,111,62,100,193,129,12,202,52,88,
+192,76,163,144,198,148,227,18,238,70,88,82,216,93,233,182,227,177,64,198,154,83,140,220,140,233,5,17,139,213,13,93,
+37,221,109,194,75,152,29,145,147,50,20,123,50,29,113,60,17,154,128,133,207,250,123,208,45,103,187,243,129,165,247,112,
+174,229,165,210,65,195,101,136,236,31,168,116,3,71,236,20,198,70,16,182,21,47,44,80,24,172,170,205,110,140,165,89,
+155,249,72,154,38,199,50,41,169,238,124,127,67,192,46,72,45,66,144,15,31,214,55,212,137,182,202,148,73,171,2,248,
+147,251,243,129,134,29,165,139,99,59,102,70,69,176,27,45,161,135,45,94,56,242,234,55,176,89,244,115,141,28,20,213,
+76,36,224,244,244,106,183,171,230,205,47,165,19,4,149,165,227,7,141,153,83,83,32,118,70,147,42,242,18,120,11,129,
+65,206,160,224,146,113,15,58,207,59,148,111,204,185,246,13,175,209,185,45,113,40,69,206,71,89,114,107,202,141,199,32,
+253,13,75,180,206,24,83,146,141,119,212,194,167,88,53,95,177,245,145,201,14,0,63,90,207,118,199,121,247,157,185,139,
+243,178,106,55,120,155,188,144,168,117,79,150,106,179,186,81,160,163,196,146,105,144,225,89,99,144,161,242,133,10,208,126,
+48,96,87,117,252,135,197,128,49,54,83,177,216,47,86,229,64,29,53,109,129,151,181,40,57,139,60,54,94,246,245,57,
+22,184,192,171,172,157,224,6,171,98,145,111,191,25,33,117,173,122,122,162,196,181,250,190,19,23,68,219,82,96,32,153,
+165,82,166,196,143,1,253,125,51,1,228,240,60,7,35,175,176,177,245,91,137,197,155,105,130,78,195,201,88,164,210,45,
+67,244,251,69,228,230,152,71,70,62,226,205,20,77,217,52,115,222,205,192,83,246,118,99,235,135,193,124,188,249,19,37,
+239,219,164,40,43,35,140,147,52,154,76,223,71,141,132,143,153,6,205,144,210,153,167,32,58,236,211,50,47,132,236,97,
+211,200,59,172,228,81,101,36,139,110,158,6,21,49,36,175,42,236,23,2,72,161,220,216,150,10,178,188,84,162,1,155,
+189,122,77,209,5,23,112,92,110,246,215,208,150,17,137,12,178,12,92,5,204,168,9,196,48,134,20,62,167,99,114,236,
+112,177,151,53,92,37,86,64,211,65,210,155,165,95,250,69,21,10,33,17,57,39,33,97,24,178,63,79,209,61,30,50,
+13,212,221,152,176,84,84,110,17,184,105,17,132,81,181,168,26,54,165,177,7,81,219,192,120,211,68,230,18,101,26,128,
+122,126,172,70,10,64,253,250,29,188,217,203,7,182,193,148,61,172,51,12,50,189,55,234,199,29,103,40,167,189,250,254,
+142,9,124,43,7,56,76,159,136,224,101,164,130,195,23,54,238,19,61,158,213,37,199,178,85,56,23,146,81,252,33,146,
+137,131,223,75,105,41,78,14,154,81,18,164,249,142,154,17,251,201,77,23,3,96,175,27,0,95,32,0,198,92,232,108,
+166,14,22,7,103,227,86,125,254,141,194,240,149,75,3,84,139,119,144,12,138,81,115,125,161,175,116,243,113,164,201,196,
+163,97,9,27,69,67,111,92,43,107,205,215,187,52,216,144,212,220,234,219,132,164,81,73,170,250,45,101,78,42,63,182,
+172,169,77,203,181,221,183,41,217,33,74,244,31,137,174,29,22,86,38,89,211,217,163,192,171,113,238,118,75,237,82,227,
+159,215,93,213,98,184,170,89,151,190,129,67,0,43,28,156,215,97,50,71,188,171,81,213,214,170,108,8,123,78,123,123,
+21,172,93,244,80,88,107,90,154,162,237,50,236,139,78,178,103,12,228,91,104,240,188,155,221,93,60,161,247,126,228,80,
+116,151,72,43,242,195,152,132,123,18,253,129,74,59,90,189,29,133,139,222,104,157,6,102,58,166,110,150,151,241,167,223,
+211,227,76,7,164,31,183,202,163,10,147,126,170,203,159,84,119,110,111,38,214,21,210,169,140,202,165,69,84,44,159,115,
+138,194,66,165,174,148,115,56,205,28,124,91,218,57,68,135,14,215,145,104,211,113,176,108,93,20,117,183,241,167,7,193,
+248,134,207,138,219,114,19,56,50,209,176,42,167,249,48,236,114,11,134,49,12,63,242,180,27,134,2,58,198,127,138,16,
+226,223,52,134,152,73,157,57,67,96,94,43,171,80,83,240,128,149,121,70,80,166,231,72,154,8,217,90,83,179,75,82,
+84,100,147,246,165,171,196,114,185,244,144,155,231,245,238,207,7,2,144,252,32,183,23,161,147,153,213,172,93,69,127,71,
+215,202,213,12,61,253,205,222,155,65,39,141,66,134,149,69,69,184,211,104,175,252,132,169,213,13,74,26,107,135,151,67,
+154,94,23,123,145,95,84,116,92,108,194,82,148,218,26,19,18,170,182,173,110,67,189,53,161,205,115,80,125,208,58,125,
+229,58,246,20,235,230,5,198,209,89,187,44,253,187,1,241,59,56,247,44,93,124,93,183,133,24,188,51,180,125,122,94,
+88,47,185,34,167,213,89,171,213,188,218,105,131,111,6,215,2,157,54,241,51,161,164,153,65,26,236,123,149,50,217,224,
+88,194,78,52,217,88,54,210,242,65,235,27,187,219,233,199,179,23,156,17,107,22,142,223,175,8,60,210,191,41,80,88,
+207,130,89,15,88,162,62,222,215,53,176,220,90,4,123,87,214,88,215,8,182,20,205,86,117,167,5,188,211,127,37,253,
+105,13,45,107,118,91,143,152,250,32,22,85,139,130,205,22,253,232,19,55,130,210,193,48,15,194,152,198,20,97,28,160,
+106,196,42,151,188,59,238,80,238,122,120,55,254,151,26,253,166,84,135,167,207,95,196,141,78,109,197,93,208,14,139,198,
+108,95,155,162,153,36,6,45,156,188,221,46,185,24,227,70,147,202,188,157,92,44,80,124,154,29,71,65,204,3,169,217,
+249,165,29,83,116,229,192,227,214,83,91,94,239,176,43,56,251,127,219,51,250,127,30,160,104,162,236,149,41,232,117,247,
+48,98,116,203,229,209,204,226,29,127,37,211,119,106,65,185,159,222,196,247,190,149,59,183,171,62,30,171,154,210,255,24,
+149,71,97,56,33,186,36,85,156,100,245,45,142,5,47,115,6,42,90,76,70,154,181,5,99,234,86,108,22,195,142,235,
+235,221,255,0,128,171,149,159,51,57,0,0};

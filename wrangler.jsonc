@@ -1,10 +1,20 @@
 {
-  // Cloudflare publishes landing/: the website, and the dashboard at /dash. The firmware stays in the repo.
+  // Cloudflare publishes landing/ (the website, and the dashboard at /dash) and runs worker/ for /api.
   "$schema": "https://unpkg.com/wrangler/config-schema.json",
   "name": "habitnode",
   "main": "worker/index.js",
   "compatibility_date": "2026-12-01",
   "assets": { "directory": "./landing", "run_worker_first": ["/api/*"] },
   // Waitlist emails. Cloudflare creates this storage on the first deploy.
-  "kv_namespaces": [{ "binding": "WAITLIST" }]
+  "kv_namespaces": [{ "binding": "WAITLIST" }],
+  // Plans: one Account per code.
+  "durable_objects": {
+    "bindings": [
+      { "name": "ACCOUNT", "class_name": "Account" },
+      { "name": "COACH_BUDGET", "class_name": "CoachBudget" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Account", "CoachBudget"] }],
+  "ratelimits": [{ "name": "CREATE_LIMIT", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }],
+  "ai": { "binding": "AI" }
 }

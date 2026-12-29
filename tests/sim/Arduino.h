@@ -1,8 +1,9 @@
 // Just enough of the Arduino and ESP32 libraries to run HabitnodeEngine.ino on
-// a computer. Real: HTTP, JSON, plan rules, light math. Pretend: Wi-Fi, buttons,
+// a computer. Real: HTTP, JSON, plan rules, sync, light math. Pretend: Wi-Fi, TLS, buttons,
 // flash memory (kept in RAM) and the LEDs (read them at /sim/leds).
 #pragma once
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -13,10 +14,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 struct String : std::string {
@@ -36,6 +39,8 @@ struct String : std::string {
 #define INPUT_PULLUP 0
 #define LOW 0
 #define HIGH 1
+using std::min;
+inline void xTaskCreate(void (*f)(void*), const char*, int, void* a, int, void*) { std::thread(f, a).detach(); }
 
 inline uint32_t millis() {
   using namespace std::chrono;
@@ -62,6 +67,10 @@ struct Preferences {
   int getShort(const char* k, int d) { return data.count(k) ? atoi(data[k].c_str()) : d; }
   void putUChar(const char* k, int v) { putShort(k, v); }
   int getUChar(const char* k, int d) { return getShort(k, d); }
+  void putBool(const char* k, bool v) { putShort(k, v); }
+  bool getBool(const char* k, bool d) { return getShort(k, d); }
+  void putUInt(const char* k, uint32_t v) { data[k] = std::to_string(v); }
+  uint32_t getUInt(const char* k, uint32_t d) { return data.count(k) ? strtoul(data[k].c_str(), nullptr, 10) : d; }
 };
 
 struct IP { String toString() { return "127.0.0.1"; } };
@@ -146,7 +155,7 @@ struct WebServer {
       sent += n;
     }
   }
-  void send_P(int code, const char* type, const char* text) { send(code, type, text); }
+  void send_P(int code, const char* type, const char* data, size_t n) { send(code, type, std::string(data, n)); }
   void simRequest(const std::string& path) {
     int pin = 0, ms = 0;
     if (sscanf(path.c_str(), "/sim/press/%d/%d", &pin, &ms) == 2) { pressedUntil[pin] = millis() + ms; return send(200, "text/plain", "ok"); }
@@ -183,5 +192,40 @@ struct WebServer {
     else if (routes.count(route)) routes[route]();
     else missing();
     close(client);
+  }
+};
+
+// Talks plain HTTP to a local copy of the back end. CLOUD_URL is "http://127.0.0.1:port".
+struct NetworkClientSecure { void useBuiltinCACertBundle() {} };
+struct HTTPClient {
+  std::string host, port, path, headers, body;
+  void setConnectTimeout(int) {}
+  void setTimeout(int) {}
+  void addHeader(const char* k, const std::string& v) { headers += std::string(k) + ": " + v + "\r\n"; }
+  void end() {}
+  String getString() { return String(body); }
+  bool begin(NetworkClientSecure&, const char* url) {
+    char h[64], p[8], rest[64];
+    if (sscanf(url, "http://%63[^:]:%7[0-9]%63s", h, p, rest) != 3) return false;
+    host = h; port = p; path = rest;
+    return true;
+  }
+  int POST(const String& data) {
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = inet_addr(host.c_str());
+    a.sin_port = htons(atoi(port.c_str()));
+    if (connect(s, (sockaddr*)&a, sizeof(a))) { close(s); return -1; }
+    // HTTP/1.0, so the answer is not sent in chunks.
+    std::string out = "POST " + path + " HTTP/1.0\r\nHost: " + host + "\r\n" + headers + "Content-Length: " + std::to_string(data.size()) + "\r\n\r\n" + data, in;
+    send(s, out.data(), out.size(), MSG_NOSIGNAL);
+    char buf[4096];
+    for (ssize_t n; (n = recv(s, buf, sizeof(buf), 0)) > 0;) in.append(buf, n);
+    close(s);
+    size_t head = in.find("\r\n\r\n");
+    if (head == std::string::npos) return -1;
+    body = in.substr(head + 4);
+    return atoi(in.c_str() + 9);
   }
 };
