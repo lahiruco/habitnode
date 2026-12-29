@@ -1,5 +1,5 @@
 {
-  // Cloudflare publishes only the landing page. The dashboard and firmware stay in the repo.
+  // Cloudflare publishes landing/: the website, and the dashboard at /dash. The firmware stays in the repo.
   "$schema": "https://unpkg.com/wrangler/config-schema.json",
   "name": "habitnode",
   "compatibility_date": "2026-12-01",

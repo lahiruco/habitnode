@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HabitNode</title>
+    <link rel="stylesheet" href="styles.css">
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div id="login-modal" class="modal-overlay">
+        <form id="login-form" class="modal-content glass-panel login-panel">
+            <div class="logo modal-logo"><div class="logo-dot"></div><h2>HabitNode</h2></div>
+            <p class="modal-subtitle">No device here, so this is a preview. Your plan is saved in this browser only.</p>
+            <input type="text" id="username-input" placeholder="Profile name" aria-label="Profile name" autocomplete="off" required>
+            <button class="primary-btn">Open preview</button>
+        </form>
+    </div>
+
+    <div id="settings-modal" class="modal-overlay">
+        <div class="modal-content glass-panel settings-panel" role="dialog" aria-label="Edit plan">
+            <div class="settings-header">
+                <h2>Edit plan</h2>
+                <button id="close-settings-btn" class="icon-btn" aria-label="Close without saving">&times;</button>
+            </div>
+            <div class="settings-body">
+                <div class="settings-section">
+                    <div class="section-title"><h3>Habits</h3><button id="add-habit-btn" class="text-btn">+ Add habit</button></div>
+                    <div id="habits-editor-list" class="editor-list"></div>
+                </div>
+                <div class="settings-section">
+                    <div class="section-title"><h3>Time blocks</h3><button id="add-schedule-btn" class="text-btn">+ Add block</button></div>
+                    <div id="schedule-editor-list" class="editor-list"></div>
+                </div>
+            </div>
+            <div class="settings-footer">
+                <p id="settings-error" class="error-text" role="alert"></p>
+                <button id="save-settings-btn" class="primary-btn">Save</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="dashboard">
+        <header>
+            <div class="logo"><div class="logo-dot"></div><h1>HabitNode</h1></div>
+            <div class="header-controls">
+                <span id="current-username"></span>
+                <button id="open-settings-btn" class="icon-btn header-btn" title="Edit plan" aria-label="Edit plan">⚙️</button>
+                <button id="logout-btn" class="icon-btn header-btn" title="Switch profile" aria-label="Switch profile">🔌</button>
+                <div class="time-display" id="time-display">00:00:00</div>
+            </div>
+        </header>
+        <p id="notice" class="error-text" role="status"></p>
+
+        <main>
+            <section class="active-habit glass-panel">
+                <div class="status-badge"><span class="live-indicator" id="live-indicator"></span><span id="connection">Connecting</span></div>
+                <h2 id="active-name">HabitNode</h2>
+                <div class="progress-ring-container">
+                    <svg class="progress-ring" width="300" height="300" aria-hidden="true">
+                        <circle class="progress-ring__circle" stroke="rgba(255,255,255,0.05)" stroke-width="12" fill="transparent" r="140" cx="150" cy="150" />
+                        <circle class="progress-ring__circle breathe" id="progress-circle" stroke="#333" stroke-width="12" fill="transparent" r="140" cx="150" cy="150" stroke-dasharray="879.6" stroke-dashoffset="879.6" />
+                    </svg>
+                    <div class="progress-text"><span id="progress-value">0</span><span class="percent">%</span></div>
+                </div>
+                <button id="done-btn" class="primary-btn done-btn" hidden>Mark done</button>
+            </section>
+
+            <div class="side-panel">
+                <section class="matrix-view glass-panel">
+                    <h3>Lights</h3>
+                    <div class="matrix-grid" id="matrix-grid"></div>
+                    <div class="view-switch" id="view-switch" role="group" aria-label="Light view">
+                        <button data-view="0">Full glow</button>
+                        <button data-view="1">Progress</button>
+                        <button data-view="2">Days</button>
+                    </div>
+                </section>
+                <section class="schedule-view glass-panel">
+                    <h3>Today</h3>
+                    <p class="hint">Drag a block to move it, or drag its bottom edge to change its length. Click an empty time to add one.</p>
+                    <div class="day-scroll" id="day-scroll"><div class="day" id="day"></div></div>
+                </section>
+            </div>
+        </main>
+    </div>
+    <script src="app.js"></script>
+</body>
+</html>
