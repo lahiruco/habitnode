@@ -87,6 +87,10 @@ main,.parts{display:grid;gap:var(--gap);margin-block:var(--gap)}
 .fade dl div:nth-child(3) dt{color:#878c94;font-weight:300}
 .fade dd{color:var(--soft);font-size:19px}
 
+/* questions */
+.faq dl div{grid-template-columns:1fr 1fr}
+.faq dl div:nth-child(n) dt{font-size:clamp(21px,2vw,26px);line-height:1.25;letter-spacing:-.01em;font-weight:500;color:var(--ink)}
+
 /* a day */
 .day{background:var(--hue,var(--green));transition:background .6s;padding:clamp(40px,6vw,80px) var(--pad);scroll-margin-top:8px}
 .day-top{display:flex;justify-content:space-between;align-items:center;gap:40px}
